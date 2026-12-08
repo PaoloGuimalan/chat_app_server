@@ -44,11 +44,11 @@ const matches = (row, query) => Object.entries(query).every(([key, value]) => {
   }
   return actual === value;
 });
-function fixture({ anonymous = false } = {}) {
+function fixture({ anonymous = false, contentType = "text" } = {}) {
   const rows = [];
   const events = [];
   let timestamp = "2026-10-28T00:00:00.000Z";
-  let post = { post_id: "post", realm_id: "club", community_entity_id: "community", community_name: "Garden Club", author_id: "maya", handle: "maya", is_anonymous: anonymous };
+  let post = { post_id: "post", realm_id: "club", community_entity_id: "community", community_name: "Garden Club", author_id: "maya", handle: "maya", is_anonymous: anonymous, content_type: contentType };
   const notifications = {
     async distinct(key, query) {
       return [...new Set(rows.filter((row) => matches(row, query)).map((row) => field(row, key)))];
@@ -113,6 +113,17 @@ test("anonymous post notices never persist the author's identity", async () => {
   await f.notify("post");
   assert.equal(JSON.stringify(f.rows).includes("maya"), false);
   assert.equal(f.rows.find((row) => row.type === "community_post_created").fromUserID, "community");
+});
+
+test("community submission and publication copy names an anonymous Scene", async () => {
+  const f = fixture({ anonymous: true, contentType: "scene" });
+  await f.notify("post", { pendingDecisionID: "decision" });
+  await f.notify("post");
+  const pending = f.rows.find((row) => row.type === "community_post_pending");
+  const published = f.rows.find((row) => row.type === "community_post_created");
+  assert.equal(pending.content.details, "An anonymous member submitted a Scene for approval.");
+  assert.equal(published.content.details, "An anonymous member posted a Scene in the community.");
+  assert.equal(published.target.type, "post");
 });
 
 test("post replays preserve read state and do not duplicate activities", async () => {

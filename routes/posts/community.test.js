@@ -12,6 +12,7 @@ function creation({
   communityTag = false,
   sourceCommunity = null,
   sourceOwner = "user",
+  sourceContentType = "text",
   failCommit = false,
   mediaRealm = true,
   existingMediaPost = null,
@@ -21,6 +22,7 @@ function creation({
   canCreate = true,
   canPublish = true,
   sourceAvailable = true,
+  tagRecipients = [],
 } = {}) {
   const source = fs.readFileSync(require.resolve("./index"), "utf8");
   const start = source.indexOf("const createPostFromPayload =");
@@ -68,15 +70,22 @@ function creation({
       if (sql.includes("SELECT 1 FROM newsfeed_post")) {
         return { rows: [{ exists: 1 }] };
       }
+      if (sql.includes("SELECT DISTINCT t.entity_id")) {
+        assert.ok(queries.some(({ sql }) => sql === "COMMIT"));
+        assert.ok(sql.includes("JOIN user_account"));
+        assert.ok(sql.includes("JOIN community_realm"));
+        assert.ok(sql.includes("JOIN bot_bot"));
+        assert.ok(sql.includes("JOIN newsfeed_post"));
+        return { rows: tagRecipients.map(entityID => ({ entityID })) };
+      }
       if (sql.includes("FROM newsfeed_posttag t")) {
         return { rows: sourceCommunity ? [sourceCommunity] : [] };
       }
-      if (sql.includes("SELECT ua.username")) {
+      if (sql.includes("SELECT np.entity_id")) {
         return {
-          rows: sourceOwner === "page" ? [] : [{
-            username: "source-author",
-            id: "source-account",
+          rows: sourceOwner === "page" && sourceContentType !== "scene" ? [] : [{
             entityID: "source-author",
+            content_type: sourceContentType,
           }],
         };
       }
@@ -111,6 +120,8 @@ function creation({
     SCENE_UPLOAD_PURPOSES: ["scene", "scene_poster"],
     resolveAttachable: async () => [],
     CanEntityViewPost: async () => true,
+    postVisibleToSQL: () => "TRUE",
+    activeRealmSQL: require("../../reusables/models/realmAccess").activeRealmSQL,
     ResolvePostPrivacyStatus: async () => "connections",
     savePostHashtags: async () => {},
     attachRecords: (records, target) => {
@@ -160,6 +171,8 @@ function creation({
     GetSenderDetails: async () => ({ handle: "author" }),
     dateGetter: () => "2026-10-25",
     timeGetter: () => "00:00:00",
+    SendTagPostNotification: async (details, recipient) => effects.push({ tagEvent: { details, recipient } }),
+    push: { sendActivity: (details) => effects.push({ tagPush: details }) },
     UserNotifications: class {
       constructor(payload) {
         this.payload = payload;
@@ -183,7 +196,9 @@ function creation({
     console: { error: () => {} },
   };
   const sceneRouteEnd = source.lastIndexOf("/**", source.indexOf(" * A moment:", end));
+  const notificationStart = source.indexOf("const notifyTaggedUser =");
   vm.runInNewContext(`${scoreSource.slice(scoreStart, scoreEnd)}
+    ${source.slice(notificationStart, start)}
     ${source.slice(start, sceneRouteEnd)}; this.create = createPostFromPayload;`, context);
   const payload = {
     content: { references: [], data: "Community post", isShared: false },
@@ -387,6 +402,21 @@ test("a Scene uses the feed post lifecycle and the existing community approval p
   }
 });
 
+test("published Scene tags notify eligible entity inboxes with the same copy as push", async () => {
+  const recipients = ["user-tag", "page-tag", "bot-tag"];
+  const app = creation({ tagRecipients: recipients });
+  const { status } = await app.request("/scenes/create", {
+    content: { data: "My scene", reference: { reference: "https://storage/scene.mp4" } },
+    poster: { url: "https://storage/scene.jpg" },
+    tagging: { users: [...recipients, "not-visible"] },
+  });
+  assert.equal(status, 200);
+  const rows = app.effects.filter(effect => effect.notification).map(effect => effect.notification);
+  assert.deepEqual(rows.map(row => row.toUserID), recipients);
+  assert.ok(rows.every(row => row.target.type === "post" && row.content.details === "@author tagged you in a Scene."));
+  assert.deepEqual(Array.from(app.effects.find(effect => effect.tagPush).tagPush.receivers), recipients);
+});
+
 test("generic post creation cannot bypass Scene media validation", async () => {
   const app = creation();
   const { status } = await app.request("/createpost", { type: { contentType: "scene" } });
@@ -411,6 +441,15 @@ const sharedContent = {
   data: "Shared post",
   isShared: true,
 };
+
+test("sharing a Scene to a Moment notifies the Scene author with the source label", async () => {
+  const app = creation({ sourceContentType: "scene", sourceOwner: "page" });
+  await app.create({ content: sharedContent }, "moment");
+  const notification = app.effects.find(effect => effect.notification)?.notification;
+  assert.equal(notification?.toUserID, "source-author");
+  assert.equal(notification.content.details, "@author shared your Scene to their Moment.");
+  assert.equal(notification.target.type, "post");
+});
 
 for (const sourceOwner of ["user", "page"]) {
   for (const isAnonymous of [false, true]) {

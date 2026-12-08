@@ -242,6 +242,8 @@ const repliedMessageID = (replyingTo) => {
  */
 const POST_MESSAGE_TYPE = "post";
 const POST_MESSAGE_PREVIEW = "Sent a post";
+const postMessagePreview = (postType) =>
+  postType === "scene" ? "Sent a Scene" : POST_MESSAGE_PREVIEW;
 
 const PREVIEW_LABELS = {
   [REPLY_TARGET_TYPES.POST]: "Sent a post",
@@ -288,6 +290,7 @@ const loadPostTargets = async (postIDs, viewerEntityID, depth = 0) => {
       p.post_id,
       p.entity_id,
       p.on_feed,
+      p.content_type,
       p.caption,
       p.is_anonymous,
       p.file_type,
@@ -404,6 +407,7 @@ const postTargetCard = (target, row, handles, viewerEntityID) => {
       thumbnail,
       media_type: mediaType,
       file_type: row.file_type,
+      ...(row.content_type === "scene" ? { postType: "scene" } : {}),
       // A share's single reference is the ORIGINAL post's id, not media.
       shared_post_id: isShare ? row.reference || null : null,
     };
@@ -438,7 +442,7 @@ const messageTargetCard = (target, repliedMessage, handles) => {
     attached && attached.type !== REPLY_TARGET_TYPES.MESSAGE ? attached.type : null;
   const content =
     messageType === POST_MESSAGE_TYPE
-      ? { message_type: messageType, text: POST_MESSAGE_PREVIEW }
+      ? { message_type: messageType, text: postMessagePreview(repliedMessage.postType) }
       : messageType === "text" || messageType === "notif"
         ? {
           message_type: messageType,
@@ -578,6 +582,7 @@ const hydrateReplyTargets = async (messages, viewerEntityID) => {
 module.exports = {
   POST_MESSAGE_TYPE,
   POST_MESSAGE_PREVIEW,
+  postMessagePreview,
   REPLY_TARGET_TYPES,
   REPLIED_MESSAGE_LOOKUP,
   LEGACY_REPLYING_TO_EXPR,

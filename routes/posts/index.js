@@ -56,6 +56,7 @@ const {
   queueContentTagging,
   ResolvePostPrivacyStatus,
   CanEntityViewPost,
+  postVisibleToSQL,
   POST_KINDS,
   EPHEMERAL_LIFETIME_MS,
   THOUGHT_MAX_LENGTH,
@@ -81,7 +82,7 @@ const {
   stop_listen,
 } = require("../../reusables/redis/pubsub");
 const pool = require("../../reusables/database/postgres");
-const { lockActiveRealmScopes } = require("../../reusables/models/realmAccess");
+const { activeRealmSQL, lockActiveRealmScopes } = require("../../reusables/models/realmAccess");
 const { resolveCommunityPostApproval } = require("../../reusables/models/communityPublication");
 const {
   loadPostCommunity,
@@ -276,10 +277,34 @@ const notifyTaggedUser = async (
   entityID,
   username,
   postID,
-  tagged_users,
-  community = null,
-  isAnonymous = false,
+  { community, isAnonymous, isScene },
 ) => {
+  // Only committed tags on a live post are eligible for dispatch. Use the
+  // actual recipient entity's audience and lifecycle, including page tags.
+  const { rows: recipients } = await pool.query(
+    `SELECT DISTINCT t.entity_id AS "entityID"
+     FROM newsfeed_posttag t
+     JOIN newsfeed_post p ON p.post_id = t.post_id
+     LEFT JOIN user_account u ON u.entity_id = t.entity_id
+     LEFT JOIN community_realm r ON r.entity_id = t.entity_id AND r.type = 'page'
+     LEFT JOIN bot_bot b ON b.entity_id = t.entity_id
+     WHERE p.post_id = $1 AND p.deleted_at IS NULL AND p.approval = 1
+       AND NOT p.is_archived AND (p.expires_at IS NULL OR p.expires_at > now())
+       AND t.entity_id <> p.entity_id
+       AND ((u.is_active AND u.is_verified) OR ${activeRealmSQL("r")} OR b.is_active)
+       AND ($2::text IS NULL OR EXISTS (
+         SELECT 1 FROM community_member m WHERE m.realm_id = $2 AND m.entity_id = t.entity_id
+       ))
+       AND NOT EXISTS (
+         SELECT 1 FROM entity_block blk
+         WHERE (blk.blocker_id = p.entity_id AND blk.blocked_id = t.entity_id)
+            OR (blk.blocked_id = p.entity_id AND blk.blocker_id = t.entity_id)
+       )
+       AND ${postVisibleToSQL("p", "t.entity_id")}`,
+    [postID, community?.realm_id || null],
+  );
+  if (!recipients.length) return;
+
   // entityID is the ACTING entity - the realm's entity when posting as a page
   // - whereas `username` comes from req.params.username, which jwtchecker
   // fills from the USER token and so always names the human behind the page.
@@ -293,11 +318,13 @@ const notifyTaggedUser = async (
 
   // Built once and reused for the stored notification, the SSE broadcast and
   // the push, so the three can't disagree about who did the tagging.
-  const details = community
-    ? `${isAnonymous ? "An anonymous member" : `@${handle}`} tagged you in a community post.`
-    : `@${handle} tagged you on a post.`;
+  const title = isScene ? "Tagged in a Scene" : "You were tagged";
+  const subject = isAnonymous ? "An anonymous member" : `@${handle}`;
+  const details = isScene || community
+    ? `${subject} tagged you in a ${community ? "community " : ""}${isScene ? "Scene" : "post"}.`
+    : `${subject} tagged you on a post.`;
 
-  tagged_users.map(async (mp) => {
+  const deliveries = await Promise.allSettled(recipients.map(async ({ entityID: recipient }) => {
     const awaitNotifID = await checkNotifID(`NTF_${makeID(20)}`);
     const notifParams = {
       notificationID: awaitNotifID,
@@ -308,10 +335,11 @@ const notifyTaggedUser = async (
       // for the post types this service writes.
       target: { type: "post", supportingID: postID, anchor: null },
       referenceStatus: false,
-      toUserID: mp,
+      toUserID: recipient,
       fromUserID: community?.entity_id || entityID,
+      ...(community ? { is_anonymous: isAnonymous } : {}),
       content: {
-        headline: `You were tagged`,
+        headline: title,
         details,
       },
       date: {
@@ -322,30 +350,34 @@ const notifyTaggedUser = async (
       isRead: false,
     };
 
-    const newNotif = new UserNotifications(notifParams);
+    await new UserNotifications(notifParams).save();
+    return recipient;
+  }));
+  const saved = [];
+  for (const delivery of deliveries) {
+    if (delivery.status === "fulfilled") saved.push(delivery.value);
+    else console.error("[tag notifications] Could not save notification:", delivery.reason);
+  }
+  if (!saved.length) return;
 
-    newNotif
-      .save()
-      .then(async () => {
-        if (community) {
-          publish(`events_${mp}`, "notifications", {
-            status: true,
-            auth: true,
-            message: details,
-            result: {
-              post_id: postID,
-              community_entity_id: community.entity_id,
-              is_anonymous: isAnonymous,
-            },
-          });
-        } else {
-          SendTagPostNotification(details, mp);
-        }
-      })
-      .catch((err) => {
-        console.log(err);
+  for (const recipient of saved) {
+    if (community) {
+      publish(`events_${recipient}`, "notifications", {
+        status: true,
+        auth: true,
+        message: details,
+        result: {
+          post_id: postID,
+          community_entity_id: community.entity_id,
+          is_anonymous: isAnonymous,
+        },
       });
-  });
+    } else {
+      SendTagPostNotification(details, recipient).catch((error) =>
+        console.error("[tag notifications] Could not publish notification:", error),
+      );
+    }
+  }
 
   // One push for the whole tagged set rather than one per person: the tagger
   // and the post are the same for everyone, so the content is identical, and
@@ -354,11 +386,11 @@ const notifyTaggedUser = async (
   // Sent alongside the SSE fan-out above, not instead of it - push only
   // reaches devices with no live SSE connection, so the two never overlap.
   push.sendActivity({
-    receivers: tagged_users,
+    receivers: saved,
     type: "tag_notification",
     // Same headline/details the UserNotifications row carries, so the push
     // and the in-app notification list can't drift apart.
-    title: "You were tagged",
+    title,
     body: details,
     // A tag is about who tagged you, so the thumbnail is their avatar. The
     // post's own image would arguably suit better, but only postID is in
@@ -827,7 +859,7 @@ const createPostFromPayload = async ({
       }
 
       if (decodeToken.content.isShared) {
-        finaluploadedreferences.forEach(async (mp) => {
+        Promise.all(finaluploadedreferences.map(async (mp) => {
           // The worker increments shares_count while recalculating the score.
           // Count every committed share, including page and community sources.
           updateRankingScore(mp.reference, "share", false);
@@ -841,15 +873,15 @@ const createPostFromPayload = async ({
             return;
           }
           const { rows: query_post_user } = await pool.query(
-            `SELECT ua.username, ua.id, ua.entity_id AS "entityID"
+            `SELECT np.entity_id AS "entityID", np.content_type
              FROM newsfeed_post np
-             JOIN user_account ua ON np.entity_id = ua.entity_id
-             WHERE np.post_id = $1`,
+             LEFT JOIN user_account ua ON np.entity_id = ua.entity_id
+             WHERE np.post_id = $1 AND (ua.entity_id IS NOT NULL OR np.content_type = 'scene')`,
             [mp.reference],
           );
 
           if (query_post_user.length > 0) {
-            const post_user = query_post_user[0].entityID;
+            const { entityID: post_user, content_type: sourceType } = query_post_user[0];
 
             if (post_user !== entityID) {
               interactionScoreBump(entityID, post_user, "SHARE", false);
@@ -860,6 +892,9 @@ const createPostFromPayload = async ({
                 false,
               );
 
+              const isScene = sourceType === "scene";
+              if (isScene && !(await CanEntityViewPost(postID, post_user))) return;
+              const noun = isScene ? "Scene" : "post";
               const awaitNotifID = await checkNotifID(`NTF_${makeID(20)}`);
               // entityID is the ACTING entity; `username` is always the human
               // behind it (jwtchecker sets it from the user row), so sharing as
@@ -868,8 +903,8 @@ const createPostFromPayload = async ({
               // A moment can be a share too ("Share a post" in Create Moment).
               const shareDetails =
               kind === POST_KINDS.MOMENT
-                ? `@${sharerDetails?.handle || username} shared your post to their Moment.`
-                : `@${sharerDetails?.handle || username} shared your post.`;
+                ? `@${sharerDetails?.handle || username} shared your ${noun} to their Moment.`
+                : `@${sharerDetails?.handle || username} shared your ${noun}.`;
 
               const notifParams = {
                 notificationID: awaitNotifID,
@@ -880,7 +915,7 @@ const createPostFromPayload = async ({
                 toUserID: post_user,
                 fromUserID: entityID,
                 content: {
-                  headline: `Shared post`,
+                  headline: `Shared ${noun}`,
                   details: shareDetails,
                 },
                 date: {
@@ -907,7 +942,9 @@ const createPostFromPayload = async ({
                 });
             }
           }
-        });
+        })).catch((error) =>
+          console.error("[share notifications] Delivery failed:", error),
+        );
       }
 
 
@@ -965,33 +1002,10 @@ const createPostFromPayload = async ({
         );
       }
 
-      // Notify tagged users if any
       if (decodeToken.tagging.isTagged) {
-        const taggedUsernames = decodeToken.tagging.users;
-
-        // Query user IDs for all tagged usernames
-        const userQuery = `
-        SELECT entity_id AS "entityID"
-        FROM user_account
-        WHERE entity_id = ANY($1)
-          AND ($2::text IS NULL OR EXISTS (
-            SELECT 1 FROM community_member m
-            WHERE m.entity_id = user_account.entity_id AND m.realm_id = $2
-          ))
-      `;
-
-        const { rows: userRows } = await pool.query(userQuery, [
-          taggedUsernames,
-          community?.realm_id || null,
-        ]);
-        notifyTaggedUser(
-          entityID,
-          username,
-          postID,
-          userRows.map((mp) => mp.entityID),
-          community,
-          isAnonymous,
-        );
+        await notifyTaggedUser(entityID, username, postID, {
+          community, isAnonymous, isScene: content_type === "scene",
+        }).catch((error) => console.error("[tag notifications] Delivery failed:", error));
       }
 
       return { postID, expiresAt, approval };

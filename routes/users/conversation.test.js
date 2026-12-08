@@ -87,3 +87,79 @@ test("query failures keep the existing error response", async () => {
     status: false, message: "Error generating conversation",
   } });
 });
+
+test("sending a Scene derives its kind from the source and keeps the existing message shapes", async () => {
+  const source = fs.readFileSync(require.resolve("./index"), "utf8").replace(/\r\n/g, "\n");
+  const start = source.indexOf('router.post(\n  "/sendPost"');
+  const end = source.indexOf("\n/**", start);
+  let sendPost;
+  const messages = [];
+  let sourceType = "scene";
+  vm.runInNewContext(source.slice(start, end), {
+    router: { post: (_path, ...handlers) => { sendPost = handlers.at(-1); } },
+    jwtchecker: () => {}, requiresPermission: () => {},
+    jwt: { verify: (token) => token }, JWT_SECRET: "conversation-contract-test",
+    pool: { query: async () => ({ rows: [{ on_feed: "feed", content_type: sourceType, entity_id: "sender" }] }) },
+    SEND_POST_MAX_CONVERSATIONS: 10,
+    POST_KINDS: { MOMENT: "moment", THOUGHT: "thought" }, POST_MESSAGE_TYPE: "post",
+    postVisibleToSQL: () => "TRUE", conversationTypeOf: async () => "group",
+    deliverMessage: async (_params, payload, metadata) => {
+      messages.push(JSON.parse(JSON.stringify({ payload, metadata })));
+      return { messageID: "message" };
+    },
+    updateRankingScore: () => {}, logPostShare: () => {},
+  });
+  const request = async (content) => {
+    await sendPost({ params: { entity_id: "sender" }, body: { token: {
+      postID: "source", content, postType: "scene",
+      targets: [{ kind: "conversation", id: "conversation" }],
+    } } }, { send: (body) => assert.equal(body.status, true) });
+  };
+  await request("");
+  await request("Watch this");
+  sourceType = "text";
+  await request("");
+  assert.equal(messages[0].metadata.postType, "scene");
+  assert.equal(messages[0].payload.messageType, "post");
+  assert.equal(messages[0].payload.content, "source");
+  assert.equal(messages[1].metadata.postType, "scene");
+  assert.deepEqual(messages[1].payload.replyingTo, { type: "post", id: "source" });
+  assert.equal(messages[1].payload.content, "Watch this");
+  assert.equal(messages[2].metadata?.postType, undefined);
+});
+
+test("chat hydration labels accessible Scenes without exposing an unavailable postcard", async () => {
+  const source = fs.readFileSync(require.resolve("../../reusables/hooks/replyTargets"), "utf8");
+  const scene = {
+    post_id: "scene", content_type: "scene", on_feed: "feed", entity_id: "author",
+    is_anonymous: true, poster_url: "https://media.example/scene.jpg",
+    caption: "Scene caption", can_view: true,
+  };
+  const module = { exports: {} };
+  vm.runInNewContext(source, {
+    module,
+    require: (name) => {
+      if (name === "../database/postgres") return { query: async () => ({ rows: [scene] }) };
+      if (name === "../models/users") return { GetEntityHandles: async () => new Map() };
+      if (name === "../models/posts") return { POST_KINDS: { MOMENT: "moment", THOUGHT: "thought" }, postVisibleToSQL: () => "TRUE" };
+      assert.fail(`Unexpected dependency: ${name}`);
+    },
+  });
+  const hydrate = module.exports.hydrateReplyTargets;
+  const bare = { messageType: "post", content: "scene", postType: "scene" };
+  const note = { isReply: true, replyingTo: { type: "post", id: "scene" } };
+  const quote = { isReply: true, replyingTo: "chat-message", replyedmessage: [bare] };
+  await hydrate([bare, note, quote], "reader");
+  assert.equal(bare.postcard.type, "post");
+  assert.equal(bare.postcard.content.postType, "scene");
+  assert.equal(bare.postcard.author, null);
+  assert.equal(note.replyedtarget.content.postType, "scene");
+  assert.equal(quote.replyedtarget.content.text, "Sent a Scene");
+  assert.equal(quote.replyedtarget.content.attached.content.postType, "scene");
+
+  scene.can_view = false;
+  await hydrate([bare, note], "reader");
+  assert.equal(bare.postcard.status, "unavailable");
+  assert.equal(note.replyedtarget.status, "unavailable");
+  assert.equal(bare.postcard.content, undefined);
+});

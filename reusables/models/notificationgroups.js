@@ -84,19 +84,26 @@ const peopleSpec = (type, phrase, headline) => ({
 });
 
 const GROUP_SPECS = [
-  { type: "post_reaction", by: "target", action: "reacted to your post" },
+  {
+    type: "post_reaction", by: "target", action: "reacted to your post",
+    sceneHeadline: "Scene Reaction", sceneAction: "reacted to your Scene",
+  },
   { type: "moment_reaction", by: "target", action: "reacted to your moment" },
   { type: "thought_reaction", by: "target", action: "reacted to your thought" },
   {
     type: "comment_reaction",
     by: "targetAnchor",
     action: "reacted to your comment",
+    sceneHeadline: "Scene Comment Reaction",
+    sceneAction: "reacted to your comment on a Scene",
   },
   {
     type: "post_comment",
     headline: "Post Comment",
     by: "target",
     action: "commented on your post",
+    sceneHeadline: "Scene Comment",
+    sceneAction: "commented on your Scene",
   },
   {
     // The post the replies are on. Each one answers one of your comments - the
@@ -105,16 +112,22 @@ const GROUP_SPECS = [
     headline: "Replied Comment",
     by: "target",
     action: "replied to your comments on a post",
+    sceneHeadline: "Scene Comment Reply",
+    sceneAction: "replied to your comments on a Scene",
   },
   {
     type: "comment_mention",
     by: "target",
     action: "mentioned you in comments on a post",
+    sceneHeadline: "Scene Comment Mention",
+    sceneAction: "mentioned you in comments on a Scene",
   },
   {
     type: "shared_post_notification",
     by: "targetOrRef",
     action: "shared your post",
+    sceneHeadline: "Shared Scene",
+    sceneAction: "shared your Scene",
   },
   // BEFORE the people family, which a follow would otherwise fall into - the
   // first matching spec wins. See the header.
@@ -245,7 +258,9 @@ const groupKeyExpression = (specs = GROUP_SPECS, communities = []) => ({
         const thing = thingOf(spec);
         const conditions = [{ $eq: ["$type", spec.type] }, present(thing)];
         if (spec.headline) {
-          conditions.push({ $eq: ["$content.headline", spec.headline] });
+          conditions.push(spec.sceneHeadline
+            ? { $in: ["$content.headline", [spec.headline, spec.sceneHeadline]] }
+            : { $eq: ["$content.headline", spec.headline] });
         }
         if (spec.by === "targetAnchor") {
           conditions.push(present("$target.anchor"));
@@ -255,7 +270,7 @@ const groupKeyExpression = (specs = GROUP_SPECS, communities = []) => ({
           then: {
             // A family keys on its name, so its types share one row.
             type: spec.family || "$type",
-            headline: spec.headline && !spec.family ? "$content.headline" : null,
+            headline: spec.headline && !spec.family ? spec.headline : null,
             thing,
             anchor: spec.by === "targetAnchor" ? "$target.anchor" : null,
             // Stored buttons and destinations remain part of ordinary keys.
@@ -277,6 +292,9 @@ const specFor = (doc, specs = GROUP_SPECS) => {
   if (doc.community_entity_id) return { family: "community", by: "community", memberActions: true };
   for (const spec of specs) {
     if (doc.type !== spec.type) continue;
+    if (spec.sceneHeadline && doc.content?.headline === spec.sceneHeadline) {
+      return { ...spec, action: spec.sceneAction };
+    }
     if (spec.headline && doc.content?.headline !== spec.headline) continue;
     return spec;
   }

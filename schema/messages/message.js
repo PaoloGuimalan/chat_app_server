@@ -14,6 +14,7 @@ const usermessage = mongoose.Schema({
   reactions: [{ type: mongoose.Schema.Types.Mixed, require: true }],
   isDeleted: { type: Boolean, require: true },
   messageType: { type: mongoose.Schema.Types.Mixed, require: true },
+  postType: { type: String },
   conversationType: { type: mongoose.Schema.Types.Mixed, require: true },
   linkPreview: { type: mongoose.Schema.Types.Mixed, required: false },
   attachment: { type: mongoose.Schema.Types.Mixed, required: false }, // { fileId, url, name, mime, kind, size, status }

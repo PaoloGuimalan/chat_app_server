@@ -66,7 +66,7 @@ const {
   repliedMessageID,
   replyPreviewLabel,
   POST_MESSAGE_TYPE,
-  POST_MESSAGE_PREVIEW,
+  postMessagePreview,
 } = require("../../reusables/hooks/replyTargets");
 const { parseCommand } = require("../../reusables/hooks/commandParser");
 const { format } = require("path");
@@ -1605,7 +1605,7 @@ const checkExistingMessageID = async (messageID) => {
  * Throws on a bad payload or a sender who is not in the conversation, and
  * with `saveFailed` set when the write itself fails.
  */
-const deliverMessage = async (params, decodedToken) => {
+const deliverMessage = async (params, decodedToken, { postType } = {}) => {
   const userID = params.userID;
   const username = params.username;
   const id = params.id;
@@ -1685,7 +1685,7 @@ const deliverMessage = async (params, decodedToken) => {
   // the message's content.
   const previewText =
     String(decodedToken.messageType) === POST_MESSAGE_TYPE
-      ? POST_MESSAGE_PREVIEW
+      ? postMessagePreview(postType)
       : sanitizedContent || replyPreviewLabel(replyingTo) || "";
 
   // Parsed once, used twice: the realtime frame tells every bot a command
@@ -1711,6 +1711,7 @@ const deliverMessage = async (params, decodedToken) => {
     reactions: [],
     isDeleted: false,
     messageType: messageType,
+    ...(postType ? { postType } : {}),
     conversationType: conversationType,
   };
 
@@ -2074,7 +2075,7 @@ router.post(
       // exists is not something to confirm.
       const { rows: postRows } = await pool.query(
         `
-        SELECT p.entity_id, p.on_feed
+        SELECT p.entity_id, p.on_feed, p.content_type
         FROM newsfeed_post p
         WHERE p.post_id = $1
           AND p.deleted_at IS NULL
@@ -2094,6 +2095,7 @@ router.post(
 
       const authorID = String(postRows[0].entity_id);
       const kind = postRows[0].on_feed;
+      const postType = postRows[0].content_type === "scene" ? "scene" : undefined;
       const targetType =
         kind === POST_KINDS.MOMENT || kind === POST_KINDS.THOUGHT
           ? kind
@@ -2152,6 +2154,7 @@ router.post(
                 isReply: false,
                 replyingTo: "",
               },
+            { postType },
           );
           results.push({ ...target, conversationID, status: true, messageID });
         } catch (err) {

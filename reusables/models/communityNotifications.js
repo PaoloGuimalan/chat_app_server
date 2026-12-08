@@ -257,9 +257,15 @@ const normalizeCommunityNotifications = async (client, items) => {
   ];
   const { rows: destinations } = await client.query(
     `SELECT p.post_id, r.entity_id AS community_entity_id, r.name AS community_name,
-            p.entity_id AS post_author_id, p.from_system, p.details
+            p.entity_id AS post_author_id, p.from_system, p.details, p.content_type,
+            p.is_anonymous AS post_is_anonymous,
+            (p.deleted_at IS NULL AND NOT p.is_archived) AS post_live,
+            COALESCE(u.username, author.slug, b.handle) AS post_author_handle
      FROM newsfeed_post p JOIN newsfeed_posttag t ON t.post_id = p.post_id
      JOIN community_realm r ON r.entity_id = t.entity_id AND r.type = 'community'
+     LEFT JOIN user_account u ON u.entity_id = p.entity_id
+     LEFT JOIN community_realm author ON author.entity_id = p.entity_id
+     LEFT JOIN bot_bot b ON b.entity_id = p.entity_id
      WHERE p.post_id = ANY($1::text[])`,
     [postIDs],
   );
@@ -308,6 +314,24 @@ const normalizeCommunityNotifications = async (client, items) => {
     item.community_entity_id = communityID;
     item.community_name =
       destination?.community_name || item.community_name || null;
+    const isScene = destination.content_type === "scene";
+    const noun = isScene ? "Scene" : "post";
+    if (item.type === "tag_notification" && String(item.referenceID) === String(destination.post_id)) {
+      const named = destination.post_live && !destination.post_is_anonymous && !item.is_anonymous;
+      const subject = named
+        ? destination.post_author_handle ? `@${destination.post_author_handle}` : "A member"
+        : "An anonymous member";
+      item.fromUserID = named ? String(destination.post_author_id) : communityID;
+      item.is_anonymous = !named;
+      item.content = {
+        ...item.content,
+        ...(isScene ? { headline: "Tagged in a Scene" } : {}),
+        details: destination.post_live
+          ? `${subject} tagged you in a community ${noun}.`
+          : "New activity in your community.",
+      };
+      continue;
+    }
     if (
       item.type === "community_activity" &&
       String(item.referenceID) === String(item.target?.supportingID) &&
@@ -323,12 +347,13 @@ const normalizeCommunityNotifications = async (client, items) => {
     item.fromUserID = anonymous ? communityID : String(activity.actor_id);
     const verbs = {
       post_reaction: "reacted",
-      comment_reaction: "reacted to a comment",
-      comment_mention: "mentioned you",
+      comment_reaction: isScene ? "reacted to your comment" : "reacted to a comment",
+      comment_mention: isScene ? "mentioned you in a comment" : "mentioned you",
     };
+    const isReply = ["Replied Comment", "Scene Comment Reply"].includes(item.content?.headline);
     const verb =
       verbs[item.type] ||
-      (item.content?.headline === "Replied Comment" ? "replied" : "commented");
+      (isReply ? (isScene ? "replied to your comment" : "replied") : "commented");
     const subject = anonymous
       ? "An anonymous member"
       : activity.handle
@@ -336,8 +361,8 @@ const normalizeCommunityNotifications = async (client, items) => {
         : "A member";
     const postLabel =
       String(item.toUserID) === String(destination?.post_author_id)
-        ? "your post"
-        : "a post";
+        ? `your ${noun}`
+        : `a ${noun}`;
     item.content = {
       ...item.content,
       details: current

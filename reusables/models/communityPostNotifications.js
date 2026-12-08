@@ -138,7 +138,7 @@ function createCommunityPostNotifier({
 
   return async function notify(postID, { pendingDecisionID = null } = {}) {
     const { rows: posts } = await client.query(
-      `SELECT p.post_id, p.entity_id AS author_id, p.is_anonymous, r.id AS realm_id,
+      `SELECT p.post_id, p.entity_id AS author_id, p.is_anonymous, p.content_type, r.id AS realm_id,
               r.entity_id AS community_entity_id, r.name AS community_name,
               COALESCE(u.username, author.slug, b.handle) AS handle
        FROM newsfeed_post p
@@ -171,6 +171,8 @@ function createCommunityPostNotifier({
     const subject = post.is_anonymous
       ? "An anonymous member"
       : post.handle ? "@" + post.handle : "A member";
+    const isScene = post.content_type === "scene";
+    const noun = isScene ? "Scene" : "post";
     const fields = {
       referenceID,
       referenceStatus: !pendingDecisionID,
@@ -178,8 +180,12 @@ function createCommunityPostNotifier({
       fromUserID: post.is_anonymous ? post.community_entity_id : post.author_id,
       is_anonymous: Boolean(post.is_anonymous),
       content: {
-        headline: pendingDecisionID ? "Post awaiting approval" : "New community post",
-        details: pendingDecisionID ? `${subject} submitted a post for approval.` : `${subject} posted in the community.`,
+        headline: pendingDecisionID
+          ? `${isScene ? "Scene" : "Post"} awaiting approval`
+          : `New community ${noun}`,
+        details: pendingDecisionID
+          ? `${subject} submitted a ${noun} for approval.`
+          : `${subject} posted${isScene ? " a Scene" : ""} in the community.`,
       },
       date: { date: now() },
       target: pendingDecisionID ? { type: "community_approvals", supportingID: post.realm_id, anchor: "posts" } :
@@ -220,7 +226,7 @@ function createCommunityPostNotifier({
       await publish("events_" + admin, "community_notifications_changed", {
         status: true,
         auth: true,
-        message: "New community post",
+        message: isScene ? fields.content.headline : "New community post",
         result: {
           realm_id: post.realm_id,
           },

@@ -298,6 +298,26 @@ test("notification streams omit revoked community notices and preserve ordinary 
   assert.deepEqual(delivered, [["session", { result: "ordinary" }]]);
 });
 
+test("community Scene tags and replies retain Scene wording and current anonymity", async () => {
+  const target = { type: "post", supportingID: "scene" };
+  const items = [
+    { type: "tag_notification", referenceID: "scene", fromUserID: "author",
+      target, content: { details: "@author tagged you" } },
+    { type: "post_comment", referenceID: "reply", toUserID: "reader",
+      target, content: { headline: "Scene Comment Reply" } },
+  ];
+  const client = { query: async (sql) => ({ rows: sql.includes("FROM newsfeed_post p")
+    ? [{ post_id: "scene", post_author_id: "author", community_entity_id: "community",
+      content_type: "scene", post_is_anonymous: true, post_live: true }]
+    : [{ kind: "comment", reference_id: "reply", post_id: "scene",
+      actor_id: "friend", handle: "friend", live: true }] }) };
+  await normalizeCommunityNotifications(client, items);
+  assert.equal(items[0].content.details, "An anonymous member tagged you in a community Scene.");
+  assert.equal(items[0].fromUserID, "community");
+  assert.equal(items[0].is_anonymous, true);
+  assert.equal(items[1].content.details, "@friend replied to your comment on a Scene in the community.");
+});
+
 test("trusted community media notices keep their community avatar and specific media description", async () => {
   const item = { type: "community_activity", fromUserID: "garden", community_entity_id: "garden", is_anonymous: false, referenceID: "media", target: { type: "post", supportingID: "media" }, content: { details: "Garden Club updated their cover photo." } };
   const comment = { type: "post_comment", referenceID: "comment", target: { type: "post", supportingID: "media" } };

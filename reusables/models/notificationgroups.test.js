@@ -428,6 +428,23 @@ test("specFor labels a group with its action", () => {
   assert.equal(specFor(notification({ type: "poke" })), null);
 });
 
+test("grouped Scene activity keeps existing notification types and names the Scene", () => {
+  for (const [type, headline, action] of [
+    ["post_reaction", "Scene Reaction", "reacted to your Scene"],
+    ["post_comment", "Scene Comment", "commented on your Scene"],
+    ["post_comment", "Scene Comment Reply", "replied to your comments on a Scene"],
+    ["comment_reaction", "Scene Comment Reaction", "reacted to your comment on a Scene"],
+    ["comment_mention", "Scene Comment Mention", "mentioned you in comments on a Scene"],
+    ["shared_post_notification", "Shared Scene", "shared your Scene"],
+  ]) {
+    const item = notification({ type, content: { headline }, target: {
+      type: "post", supportingID: "scene", anchor: "comment",
+    } });
+    assert.equal(groupSentence([item, item]), action);
+    assert.ok(!evaluate(groupKeyExpression(), item).single);
+  }
+});
+
 test("a people row says what that person did, each thing once, newest first", () => {
   assert.equal(
     groupSentence([

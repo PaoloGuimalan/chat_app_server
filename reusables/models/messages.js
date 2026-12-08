@@ -299,8 +299,12 @@ const NotificationMessageForConversations = async (
 
 // Lazy: replyTargets pulls in the users/posts models, and a top-level
 // require here would risk a cycle through them.
-const conversationPreviewLabel = (replyingTo) =>
-  require("../hooks/replyTargets").replyPreviewLabel(replyingTo);
+const conversationPreviewLabel = (message) => {
+  const { POST_MESSAGE_TYPE, postMessagePreview, replyPreviewLabel } = require("../hooks/replyTargets");
+  return message.messageType === POST_MESSAGE_TYPE
+    ? postMessagePreview(message.postType)
+    : message.content || replyPreviewLabel(message.replyingTo) || "";
+};
 
 const SyncConversationLastMessage = async (conversationID) => {
   if (!conversationID) throw new Error("conversationID is required");
@@ -322,13 +326,8 @@ const SyncConversationLastMessage = async (conversationID) => {
         last_message: {
           messageID: msg.messageID ?? null,
           sender: msg.sender ?? null,
-          // The same preview deliverMessage wrote: a post sent without a
-          // note has no content, and resyncing it to "" (which every "seen"
-          // does) blanked the conversation list's "Sent a post" line.
-          text:
-            msg.messageType === "post"
-              ? "Sent a post"
-              : msg.content || conversationPreviewLabel(msg.replyingTo) || "",
+          // "Seen" resyncs the conversation's last message from this record.
+          text: conversationPreviewLabel(msg),
           messageDate: msg.messageDate ?? new Date(),
           messageType: msg.messageType ?? "text",
           isDeleted: msg.isDeleted === true,
