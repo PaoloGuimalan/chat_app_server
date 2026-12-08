@@ -16,6 +16,7 @@ const {
   assertOwnUpload,
   vetEncodedVideo,
   vetPoster,
+  vetSceneMedia,
 } = require("../../reusables/hooks/momentMedia");
 const {
   resolveAttachable,
@@ -34,6 +35,7 @@ const POST_UPLOAD_PURPOSES = [
   "moment",
   "moment_poster",
 ];
+const SCENE_UPLOAD_PURPOSES = ["scene", "scene_poster"];
 const {
   jwtchecker,
   jwtssechecker,
@@ -383,7 +385,7 @@ const notifyTaggedUser = async (
  * sends as boolean `true`.
  *
  * `details` is newsfeed_post.details - kind-specific settings (a thought's
- * mood, a moment's allow_replies); null for a feed post.
+ * mood, a moment's allow_replies, or a Scene's video metadata).
  *
  * Resolves { postID, expiresAt }. Throws an Error with `.status` - 400 for a
  * bad payload, 500 for a failed transaction - for the route to send.
@@ -454,7 +456,7 @@ const createPostFromPayload = async ({
           details?.poster?.url,
         ],
         accountID: id,
-        purposes: POST_UPLOAD_PURPOSES,
+        purposes: content_type === "scene" ? SCENE_UPLOAD_PURPOSES : POST_UPLOAD_PURPOSES,
       }).catch((err) => {
         throw Object.assign(new Error(err.message), {
           status: err.status || 400,
@@ -802,7 +804,13 @@ const createPostFromPayload = async ({
 
       if (approval === 0) {
         attachRecords(ownUploads, { type: "post", id: postID });
-        queueContentTagging({ postID, entityID, caption: decodeToken.content.data, references: finaluploadedreferences });
+        queueContentTagging({
+          postID,
+          entityID,
+          caption: decodeToken.content.data,
+          references: finaluploadedreferences,
+          sceneMediaBytes: content_type === "scene" ? details?.media_size_bytes : undefined,
+        });
         if (await notifyCommunityPostCreated({ postID, pendingDecisionID: submissionDecisionID })) {
           try {
             await pool.query(`UPDATE community_approvals SET delivery_state =
@@ -942,6 +950,7 @@ const createPostFromPayload = async ({
         entityID,
         caption: decodeToken.content.data,
         references: finaluploadedreferences,
+        sceneMediaBytes: content_type === "scene" ? details?.media_size_bytes : undefined,
       });
 
       if (decodeToken.content.isShared) {
@@ -1084,6 +1093,9 @@ router.post(
   async (req, res) => {
     try {
       const decodeToken = jwt.verify(req.body.token, JWT_SECRET);
+      if (decodeToken.type?.contentType === "scene") {
+        throw badRequest("Publish Scenes through the Scene editor");
+      }
       // Always a feed post. The payload's `onfeed` is ignored: the mobile
       // profile/cover upload sends it as boolean `true`, and the kind of a
       // row is not the client's to choose - moments and thoughts have their
@@ -1097,6 +1109,52 @@ router.post(
         submission_url: created.submissionURL ?? null });
     } catch (ex) {
       sendCreatePostError(res, ex);
+    }
+  },
+);
+
+router.post(
+  "/scenes/create",
+  jwtchecker,
+  requiresPermission("posts.create"),
+  async (req, res) => {
+    try {
+      const payload = jwt.verify(req.body.token, JWT_SECRET);
+      const url = payload.content?.reference?.reference;
+      const posterUrl = payload.poster?.url;
+      const caption = payload.content?.data ?? "";
+      if (typeof caption !== "string") throw badRequest("Caption must be text");
+      const video = await vetSceneMedia(url, posterUrl, req.params.id, req.params.entity_id);
+      const created = await createPostFromPayload({
+        params: req.params,
+        kind: POST_KINDS.FEED,
+        details: {
+          duration_ms: video.durationMs,
+          has_audio: video.hasAudioTrack,
+          media_size_bytes: video.sizeBytes,
+          poster: { url: posterUrl, w: video.width, h: video.height },
+        },
+        decodeToken: {
+          content: {
+            references: [{ reference: url, referenceMediaType: "video/mp4", name: "scene.mp4", caption: "" }],
+            data: caption.trim(),
+            isShared: false,
+          },
+          type: { fileType: "media", contentType: "scene" },
+          tagging: payload.tagging,
+          community_entity_id: payload.community_entity_id,
+          is_anonymous: payload.is_anonymous,
+          privacy: payload.privacy,
+          otherEntityID: null,
+        },
+      });
+      res.send({ status: true, result: {
+        post_id: created.postID,
+        approval: created.approval ?? 1,
+        submission_url: created.submissionURL ?? null,
+      } });
+    } catch (error) {
+      sendCreatePostError(res, error);
     }
   },
 );

@@ -45,6 +45,18 @@ test("a missing or garbage limits value is just the defaults", () => {
   }
 });
 
+test("video publishing limits keep legacy Moment settings and accept Scene overrides", () => {
+  const defaults = config.mergeLimits();
+  assert.equal(defaults.moment.maxSeconds, 120);
+  assert.deepEqual(defaults.scene, { maxMB: 250, maxSeconds: 600, types: ["video/mp4"] });
+  const limits = config.mergeLimits({
+    moment: { maxMB: 90, types: ["video/mp4"] },
+    scene: { maxMB: 200, maxSeconds: 420 },
+  });
+  assert.deepEqual(limits.moment, { maxMB: 90, maxSeconds: 120, types: ["video/mp4"] });
+  assert.deepEqual(limits.scene, { maxMB: 200, maxSeconds: 420, types: ["video/mp4"] });
+});
+
 test("transfer settings respect storage's 5MB part floor", () => {
   const t = config.mergeTransfer({ partSizeMB: 1, concurrency: 99, multipartThresholdMB: -3 });
   assert.equal(t.partSizeMB, 5);

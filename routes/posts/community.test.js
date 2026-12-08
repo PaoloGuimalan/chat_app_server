@@ -36,6 +36,8 @@ function creation({
   const adminActivities = [];
   const effects = [];
   const lifecycle = [];
+  const moderation = [];
+  const routes = new Map();
   let savedMediaPost = existingMediaPost;
   let pendingMediaPost = null;
   let leased = false;
@@ -106,7 +108,7 @@ function creation({
     POST_KINDS: { FEED: "feed", THOUGHT: "thought", MOMENT: "moment" },
     EPHEMERAL_AUDIENCES: ["public", "connections"],
     POST_UPLOAD_PURPOSES: ["post_media"],
-    normalizeTagging: (tagging) => tagging || { isTagged: false, users: [] },
+    SCENE_UPLOAD_PURPOSES: ["scene", "scene_poster"],
     resolveAttachable: async () => [],
     CanEntityViewPost: async () => true,
     ResolvePostPrivacyStatus: async () => "connections",
@@ -139,7 +141,10 @@ function creation({
       assert.ok(queries.some(({ sql }) => sql === "COMMIT"));
       deliveries.push(args);
     },
-    queueContentTagging: () => lifecycle.push('safetyModeration'),
+    queueContentTagging: (job) => {
+      lifecycle.push('safetyModeration');
+      moderation.push(job);
+    },
     logPostShare: async () => {},
     QUEUES: { UPDATE_RANKING_SCORE: "ranking", BULK_FANOUT_TO_CACHE: "fanout" },
     publish: (queue, payload) => {
@@ -163,11 +168,23 @@ function creation({
         effects.push({ notification: this.payload });
       }
     },
-    badRequest: (message) => Object.assign(new Error(message), { status: 400 }),
+    router: { post: (path, ...handlers) => routes.set(path, handlers.at(-1)) },
+    jwtchecker: () => {},
+    requiresPermission: () => () => {},
+    jwt: { verify: (token) => token },
+    JWT_SECRET: "fixture",
+    vetSceneMedia: async (videoUrl, posterUrl, accountID, entityID) => {
+      assert.equal(videoUrl, "https://storage/scene.mp4");
+      assert.equal(posterUrl, "https://storage/scene.jpg");
+      assert.equal(accountID, "account");
+      assert.equal(entityID, "author");
+      return { durationMs: 600_000, width: 720, height: 1280, hasAudioTrack: false, sizeBytes: 250 * 1024 ** 2 };
+    },
     console: { error: () => {} },
   };
+  const sceneRouteEnd = source.lastIndexOf("/**", source.indexOf(" * A moment:", end));
   vm.runInNewContext(`${scoreSource.slice(scoreStart, scoreEnd)}
-    ${source.slice(start, end)}; this.create = createPostFromPayload;`, context);
+    ${source.slice(start, sceneRouteEnd)}; this.create = createPostFromPayload;`, context);
   const payload = {
     content: { references: [], data: "Community post", isShared: false },
     type: { fileType: "text", contentType: "text" },
@@ -179,6 +196,17 @@ function creation({
     deliveries,
     effects,
     lifecycle,
+    moderation,
+    request: async (path, token) => {
+      let status = 200;
+      let body;
+      const response = {
+        status: (code) => { status = code; return response; },
+        send: (payload) => { body = payload; },
+      };
+      await routes.get(path)({ body: { token }, params: { entity_id: "author", id: "account" } }, response);
+      return { status, body };
+    },
     create: async (fields = {}, kind = "feed", internal = {}) => {
       const result = await context.create({
         params: { entity_id: "author", id: "account" },
@@ -333,6 +361,37 @@ test("ordinary creation keeps its profile audience and a false anonymous default
   assert.equal(post.params[12], "connections");
   assert.equal(post.params[16], false);
   assert.equal(app.queries.some(({ sql }) => sql.includes("INSERT INTO newsfeed_posttag")), false);
+});
+
+test("a Scene uses the feed post lifecycle and the existing community approval policy", async () => {
+  for (const canPublish of [true, false]) {
+    const app = creation({ canPublish });
+    const payload = {
+      content: { data: "My scene", reference: { reference: "https://storage/scene.mp4" } },
+      poster: { url: "https://storage/scene.jpg" },
+      community_entity_id: "community",
+    };
+    const { status, body } = await app.request("/scenes/create", payload);
+    assert.equal(status, 200);
+    assert.equal(body.result.approval, canPublish ? 1 : 0);
+    const post = app.queries.find(({ sql }) => sql.includes("INSERT INTO newsfeed_post ("));
+    assert.equal(post.params[4], "feed");
+    assert.equal(post.params[10], "scene");
+    assert.equal(post.params[14], null);
+    assert.deepEqual(JSON.parse(post.params[15]), {
+      duration_ms: 600_000, has_audio: false, media_size_bytes: 250 * 1024 ** 2,
+      poster: { url: "https://storage/scene.jpg", w: 720, h: 1280 },
+    });
+    assert.equal(app.deliveries.length, canPublish ? 1 : 0);
+    assert.equal(app.moderation[0].sceneMediaBytes, 250 * 1024 ** 2);
+  }
+});
+
+test("generic post creation cannot bypass Scene media validation", async () => {
+  const app = creation();
+  const { status } = await app.request("/createpost", { type: { contentType: "scene" } });
+  assert.equal(status, 400);
+  assert.equal(app.queries.some(({ sql }) => sql.includes("INSERT INTO newsfeed_post (")), false);
 });
 
 test("nonmembers and ordinary community tags cannot create a post or trigger fanout", async () => {

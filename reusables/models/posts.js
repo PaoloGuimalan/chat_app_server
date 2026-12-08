@@ -168,7 +168,7 @@ const ResolvePostPrivacyStatus = async (entityID, requestedStatus) => {
  * contract is settled now so enabling media there is an internal change rather
  * than a fourth service redeploy.
  */
-const queueContentTagging = async ({ postID, entityID, caption, references }) => {
+const queueContentTagging = async ({ postID, entityID, caption, references, sceneMediaBytes }) => {
   if (!(await isModerationServiceOnline())) {
     return false;
   }
@@ -190,12 +190,16 @@ const queueContentTagging = async ({ postID, entityID, caption, references }) =>
     const top = String(mime).split("/")[0];
     const contentType = ["image", "video", "audio"].includes(top) ? top : "file";
 
-    items.push({
+    const item = {
       target_id: String(reference.referenceID),
       content_type: contentType,
       url: reference.reference,
       mime,
-    });
+    };
+    if (contentType === "video" && sceneMediaBytes) {
+      item.media_size_bytes = sceneMediaBytes;
+    }
+    items.push(item);
   }
 
   if (items.length === 0) {

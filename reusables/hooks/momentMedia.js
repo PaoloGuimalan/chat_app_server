@@ -14,14 +14,15 @@
  *    the poster a real JPEG/PNG. The video is checked by reading ONLY the
  *    start of the file (a Range request), never by downloading it.
  *
- * The limits live in MOMENT_MEDIA_LIMITS so they are changed in one place.
+ * Encoded Moments and Scenes share the same streaming format. Their
+ * publishing durations are configured independently through /media/config.
  */
 const Axios = require("axios");
 const UploadedFiles = require("../../schema/posts/uploadedfiles");
 const { Mp4HeaderError, locateMoov, parseMoov } = require("./mp4Header");
+const mediaConfig = require("../media/config");
 
 const MOMENT_MEDIA_LIMITS = Object.freeze({
-  maxDurationMs: 120_000,
   // Encoders round the last frame; a 2:00.4 file is still a 2-minute moment.
   durationToleranceMs: 1_000,
   maxEdge: 1920,
@@ -125,9 +126,14 @@ const readVideoHeader = async (url) => {
  * it has sound), within the limits. Returns what the server trusts about it -
  * the duration and size READ FROM THE FILE, not what the client claimed.
  */
-const vetEncodedVideo = async (url, accountID) => {
+const durationLabel = (seconds) => {
+  if (seconds % 60 !== 0) return seconds + " seconds";
+  const minutes = seconds / 60;
+  return minutes === 1 ? "1 minute" : minutes + " minutes";
+};
+
+const vetVideo = async (url, record, feature, publishingLimit) => {
   const limits = MOMENT_MEDIA_LIMITS;
-  const record = await assertOwnUpload(url, accountID);
   if (!limits.videoTypes.includes(String(record.fileType))) {
     throw new MomentMediaError("Video must be an MP4");
   }
@@ -143,25 +149,59 @@ const vetEncodedVideo = async (url, accountID) => {
   if (!video.width || !video.height || Math.max(video.width, video.height) > limits.maxEdge) {
     throw new MomentMediaError("Video size not supported");
   }
-  if (header.durationMs > limits.maxDurationMs + limits.durationToleranceMs) {
-    throw new MomentMediaError("A moment can be at most 2 minutes");
+  const maxDurationMs = publishingLimit.maxSeconds * 1000;
+  if (header.durationMs > maxDurationMs + limits.durationToleranceMs) {
+    throw new MomentMediaError("A " + feature + " can be at most " + durationLabel(publishingLimit.maxSeconds));
   }
   return {
-    durationMs: Math.min(header.durationMs, limits.maxDurationMs),
+    durationMs: Math.min(header.durationMs, maxDurationMs),
     width: video.width,
     height: video.height,
     hasAudioTrack: !!audio,
   };
 };
 
-/** A device-encoded moment's poster: our upload, a real JPEG/PNG. */
-const vetPoster = async (url, accountID) => {
+const vetEncodedVideo = async (url, accountID) => {
   const record = await assertOwnUpload(url, accountID);
+  return vetVideo(url, record, "moment", await mediaConfig.limitFor("moment"));
+};
+
+/** A device-encoded moment's poster: our upload, a real JPEG/PNG. */
+const assertPosterType = (record) => {
   // fileType was sniffed from the bytes when the upload was confirmed
   // (reusables/media/uploads.js), not taken from the file name.
   if (!MOMENT_MEDIA_LIMITS.posterTypes.includes(String(record.fileType))) {
     throw new MomentMediaError("Poster must be a JPEG or PNG image");
   }
+};
+
+const vetPoster = async (url, accountID) => assertPosterType(await assertOwnUpload(url, accountID));
+
+const vetSceneMedia = async (videoUrl, posterUrl, accountID, entityID) => {
+  const findUpload = async (url, purpose) => {
+    const [record, limit] = await Promise.all([
+      assertOwnUpload(url, accountID),
+      mediaConfig.limitFor(purpose),
+    ]);
+    if (record.ownerEntity !== String(entityID)) {
+      throw new MomentMediaError("Use media uploaded with this profile");
+    }
+    if (record.purpose !== purpose) {
+      throw new MomentMediaError("Media must be uploaded for a Scene");
+    }
+    if (!Number.isSafeInteger(record.size) || record.size <= 0 || record.size > limit.maxBytes) {
+      throw new MomentMediaError("Scene media can be at most " + limit.maxBytes / 1024 ** 2 + " MiB");
+    }
+    return { record, limit };
+  };
+  const [video, poster] = await Promise.all([
+    findUpload(videoUrl, "scene"),
+    findUpload(posterUrl, "scene_poster"),
+  ]);
+  assertPosterType(poster.record);
+  const validated = await vetVideo(videoUrl, video.record, "scene", video.limit);
+  if (validated.durationMs <= 0) throw new MomentMediaError("A Scene needs a video with a valid duration");
+  return { ...validated, sizeBytes: video.record.size };
 };
 
 module.exports = {
@@ -171,5 +211,6 @@ module.exports = {
   fetchRange,
   readVideoHeader,
   vetEncodedVideo,
+  vetSceneMedia,
   vetPoster,
 };

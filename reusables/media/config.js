@@ -7,7 +7,8 @@
  * malformed value or a failed query falls back to DEFAULTS rather than
  * blocking uploads.
  *
- * The defaults mirror user_service core/migrations/0003_seed_upload_variables.py.
+ * Legacy defaults match the seeded Core values. New video limits also have
+ * defaults here so an existing upload_limits row can be edited in place.
  */
 const pool = require("../database/postgres");
 
@@ -17,8 +18,10 @@ const DEFAULT_LIMITS = Object.freeze({
   message: { maxMB: 100, types: ["*"] },
   voice_note: { maxMB: 25, types: ["audio/*"] },
   post_media: { maxMB: 100, types: ["image/*", "video/*"] },
-  moment: { maxMB: 100, types: ["image/*", "video/mp4"] },
+  moment: { maxMB: 100, maxSeconds: 120, types: ["image/*", "video/mp4"] },
   moment_poster: { maxMB: 10, types: ["image/jpeg", "image/png"] },
+  scene: { maxMB: 250, maxSeconds: 600, types: ["video/mp4"] },
+  scene_poster: { maxMB: 10, types: ["image/jpeg", "image/png"] },
   diary: { maxMB: 100, types: ["*"] },
   notes: { maxMB: 100, types: ["*"] },
   avatar: { maxMB: 10, types: ["image/*"] },
@@ -39,12 +42,21 @@ const MAX_PARTS = 10_000;
 const isPositive = (n) => typeof n === "number" && Number.isFinite(n) && n > 0;
 
 /** One feature's limit, or null when it is not usable. */
-const cleanLimit = (raw) => {
-  if (!raw || !isPositive(raw.maxMB)) return null;
+const cleanLimit = (raw, fallback, scenePurpose) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const maxMB = raw.maxMB ?? fallback?.maxMB;
+  if (!isPositive(maxMB)) return null;
   const types = Array.isArray(raw.types)
     ? raw.types.filter((t) => typeof t === "string" && t.trim())
     : [];
-  return { maxMB: raw.maxMB, types: types.length ? types : ["*"] };
+  const defaultTypes = scenePurpose || raw.maxMB === undefined ? fallback?.types : undefined;
+  const limit = { maxMB, types: types.length ? types : defaultTypes ?? ["*"] };
+  if (fallback?.maxSeconds) {
+    limit.maxSeconds = Number.isSafeInteger(raw.maxSeconds) && raw.maxSeconds > 0
+      ? raw.maxSeconds
+      : fallback.maxSeconds;
+  }
+  return limit;
 };
 
 /**
@@ -59,7 +71,9 @@ const mergeLimits = (stored) => {
   }
   if (stored && typeof stored === "object" && !Array.isArray(stored)) {
     for (const [feature, raw] of Object.entries(stored)) {
-      const limit = cleanLimit(raw);
+      const scenePurpose = feature === "scene" || feature === "scene_poster";
+      const fallback = scenePurpose || feature === "moment" ? DEFAULT_LIMITS[feature] : undefined;
+      const limit = cleanLimit(raw, fallback, scenePurpose);
       if (limit) merged[feature] = limit;
       else if (!merged[feature]) continue;
       else console.warn(`[media config] upload_limits.${feature} is invalid; using the default`);

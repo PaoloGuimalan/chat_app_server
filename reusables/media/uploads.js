@@ -94,7 +94,7 @@ const keyFor = ({ purpose, accountID, context, messageID, folderID, name }) => {
 /** Throws unless the caller may upload into this context. */
 const assertContext = async ({ purpose, entityID, context }) => {
   if (context.community_entity_id || context.is_anonymous) {
-    if (!["post_media", "comment"].includes(purpose) || context.realmID || context.conversationID) {
+    if (!["post_media", "scene", "scene_poster", "comment"].includes(purpose) || context.realmID || context.conversationID) {
       throw new MediaUploadError("Community media is only available for posts and comments");
     }
     await resolveCommunityDestination(pool, entityID, context, "feed");
