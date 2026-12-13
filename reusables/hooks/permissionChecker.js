@@ -14,13 +14,13 @@
  * entity_role_permissions, entity_permission_catalog_entity_types joined to
  * entity_type), not hardcoded
  * here - both repos read the same shared Redis instance
- * (permcache:catalog:v4 / permcache:role_matrix:v3:<realm> /
+ * (permcache:catalog:v6 / permcache:role_matrix:v3:<realm> /
  * permcache:entity_type_matrix:v1, plain JSON strings) with a direct-query
  * fallback on a cache miss, so an admin editing the catalog on the Django
  * side is visible here without a deploy.
  *
  * Resolution priority (highest to lowest):
- *   1. The immutable realm Owner holds all active realm capabilities.
+ *   1. Immutable realm ownership or an open mobile Map rollout.
  *   2. Explicit entity deny/grant for the exact scope (including globals).
  *   3. Entity-type default (entity_type-scoped) OR role-derived default
  *      (realm-scoped) OR platform default (global-scoped).
@@ -33,10 +33,11 @@ const { effectiveRealmAccess } = require('../models/realmAccess');
 const { permissionApplies } = require("../models/permissionApplicability");
 const { REDIS_HOST, REDIS_PORT, REDIS_USERNAME, REDIS_PASSWORD } = require("../vars/redis");
 
-const CATALOG_CACHE_KEY = "permcache:catalog:v5";
+const CATALOG_CACHE_KEY = "permcache:catalog:v6";
 const ROLE_MATRIX_CACHE_KEY = "permcache:role_matrix:v3";
 const ENTITY_TYPE_MATRIX_CACHE_KEY = "permcache:entity_type_matrix:v1";
 const CACHE_TTL_SECONDS = 60 * 60; // safety-net only; Django invalidates on write
+const MOBILE_MAP_FEED_PERMISSION = "map.feed.mobile.access";
 // Keep aligned with entity/permissions.py::GLOBAL_PLATFORM_DEFAULT. Other
 // global catalog entries, including developer API scopes, require a grant.
 const GLOBAL_PLATFORM_DEFAULT = new Set([
@@ -257,6 +258,16 @@ async function hasPermission(entityId, permission, realmId = null, { client = po
     throw new Error(`${permission} is realm-scoped and requires a realm`);
   }
 
+  if (permission === MOBILE_MAP_FEED_PERMISSION) {
+    const { rows } = await client.query(
+      `SELECT cv.value FROM core_variable cv
+       JOIN user_account ua ON ua.entity_id = $1 AND ua.is_active
+       WHERE cv.key = 'features'`,
+      [entityId],
+    );
+    if (rows[0]?.value?.mobile_map_feed?.enable === true) return true;
+  }
+
   let role = null;
   if (realmId != null) {
     const { rows: realms } = await client.query(
@@ -311,6 +322,12 @@ async function resolveAllowedModulesAndContext(entityId, personalEntityId, perso
     if (await hasPermission(entityId, code, null)) {
       allowedModules.push(code);
     }
+  }
+
+  // Rollout and grants follow the signed-in account across acting entities.
+  if (catalog[MOBILE_MAP_FEED_PERMISSION]?.is_active &&
+      await hasPermission(personalEntityId, MOBILE_MAP_FEED_PERMISSION)) {
+    allowedModules.push(MOBILE_MAP_FEED_PERMISSION);
   }
 
   const isPersonal = entityId === personalEntityId;

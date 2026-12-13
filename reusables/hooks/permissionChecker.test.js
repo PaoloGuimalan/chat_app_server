@@ -4,15 +4,21 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const roles = require("../models/roles");
 
-function resolver({ memberRole = "11", owners = [], self = false, globalPermission = null, override = null, accountActive = true, entityType = null, owner = false, catalogActive = true, realmType = 'page', realmTypes = ['page'], parentID = null } = {}) {
+function resolver({ memberRole = "11", owners = [], self = false, globalPermission = null, override = null, accountActive = true, entityType = null, owner = false, catalogActive = true, realmType = 'page', realmTypes = ['page'], parentID = null, features = {} } = {}) {
   const cache = new Map();
-  const pool = { query: async (sql) => {
+  const permissionEntities = [];
+  const pool = { query: async (sql, args) => {
     if (sql.includes('WITH RECURSIVE')) return { rows: [
       { start_id: 'realm', id: 'realm', parent_id: parentID, is_active: true },
       ...(parentID ? [{ start_id: 'realm', id: parentID, parent_id: null, is_active: true }] : [])] };
     if (sql.includes("SELECT code, scope")) return { rows: [{ code: entityType ? "module.test" : globalPermission || "realm.test", scope: entityType ? "entity_type" : globalPermission ? "global" : "realm", is_active: catalogActive, realm_types: realmTypes }] };
     if (sql.includes('SELECT id, entity_id, type, parent_id')) return { rows: [{ id: 'realm', entity_id: self ? 'realm-entity' : 'other', type: realmType, parent_id: parentID, is_active: true }] };
-    if (sql.includes("SELECT ep.effect")) return { rows: override == null ? [] : [{ effect: override }] };
+    if (sql.includes("SELECT ep.effect")) {
+      permissionEntities.push(args[0]);
+      return { rows: override == null ? [] : [{ effect: override }] };
+    }
+    if (sql.includes("FROM core_variable")) return { rows: [{ value: features }] };
+    if (sql.includes("SELECT id, type, name, slug, profile FROM community_realm")) return { rows: [] };
     if (sql.includes("SELECT is_active FROM user_account")) return { rows: accountActive == null ? [] : [{ is_active: accountActive }] };
     if (sql.includes("SELECT 1 FROM community_realm")) return { rows: self ? [{}] : [] };
     if (sql.includes("SELECT DISTINCT m.role_id")) return { rows: owners.map(role_id => ({ role_id })) };
@@ -38,8 +44,40 @@ function resolver({ memberRole = "11", owners = [], self = false, globalPermissi
     throw new Error(name);
   } };
   vm.runInNewContext(fs.readFileSync(require.resolve("./permissionChecker"), "utf8"), context);
-  return { checker: context.module.exports, cache };
+  return { checker: context.module.exports, cache, permissionEntities };
 }
+
+test('session modules include mobile Map for everyone when rollout is enabled', async () => {
+  const code = 'map.feed.mobile.access';
+  const { checker, permissionEntities } = resolver({
+    globalPermission: code,
+    features: { mobile_map_feed: { enable: true } },
+  });
+  const result = await checker.resolveAllowedModulesAndContext('personal', 'personal', null);
+  assert.ok(result.allowedModules.includes(code));
+  assert.deepEqual(permissionEntities, []);
+});
+
+test('restricted mobile Map uses the personal grant even while acting as a page', async () => {
+  const code = 'map.feed.mobile.access';
+  for (const [override, expected] of [[null, false], ['grant', true], ['deny', false]]) {
+    const { checker, permissionEntities } = resolver({
+      globalPermission: code,
+      override,
+      features: { mobile_map_feed: { enable: false } },
+    });
+    const result = await checker.resolveAllowedModulesAndContext('page', 'personal', null);
+    assert.equal(result.allowedModules.includes(code), expected);
+    assert.deepEqual(permissionEntities, ['personal']);
+  }
+});
+
+test('mobile Map stays restricted when the rollout value is not a boolean', async () => {
+  const code = 'map.feed.mobile.access';
+  const { checker } = resolver({ globalPermission: code, features: { mobile_map_feed: { enable: 'true' } } });
+  const result = await checker.resolveAllowedModulesAndContext('personal', 'personal', null);
+  assert.ok(!result.allowedModules.includes(code));
+});
 
 test("duplicate-name roles do not share grants and use a per-realm identity cache", async () => {
   const first = resolver({ memberRole: "11" });
