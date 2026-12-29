@@ -61,6 +61,25 @@ test('former-author decision events recheck ownership while unrelated community 
   assert.deepEqual(sent, [['notifications', payload]]);
 });
 
+test('event previews are visible only to current managers and their receipts stay out of the bell', async () => {
+  let manager = true;
+  const client = { query: async () => ({ rows: manager ? [{ scope: 'event', id: 'event', entity_id: 'event-entity' }] : [] }) };
+  const notice = { toUserID: 'viewer', type: 'event_admin_activity', fromUserID: 'event-entity',
+    target: { type: 'event', supportingID: 'event' }, isRead: false };
+  const match = () => notificationAudienceMatch(client, { toUserID: 'viewer' }, 'viewer', allowManagement);
+  assert.equal(matches(await match(), notice), true);
+  assert.equal(matches(await match(), { ...notice, type: 'event_admin_inbox' }), false);
+  const sent = [];
+  const stream = authorizedNotificationStream({ sse: (...args) => sent.push(args) }, undefined, undefined, undefined,
+    async (id) => id === 'event' && manager);
+  const frame = { result: { type: 'event_admin_activity', event_id: 'event' } };
+  await stream.sse('event_notifications_changed', frame);
+  manager = false;
+  await stream.sse('event_notifications_changed', frame);
+  assert.equal(matches(await match(), notice), false);
+  assert.deepEqual(sent, [['event_notifications_changed', frame]]);
+});
+
 test('a custom post reviewer can receive and stream previews without join-management powers', async () => {
   const client = { query: async () => ({ rows: [{ id: 'club', entity_id: 'garden', member_allowed: true, management_allowed: true }] }) };
   const postReviewer = async (actor, permission) => permission === 'realm.post.review';

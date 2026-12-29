@@ -5,6 +5,7 @@ const router = express.Router();
 const { assertMessagingTarget } = require("../../reusables/models/realmCapabilities");
 const { activeRealmSQL, withActiveRealmWrite } = require("../../reusables/models/realmAccess");
 const { effectiveRealmKind } = require("../../reusables/models/permissionApplicability");
+const { canManageEventNotifications, eventPostPreviewSQL } = require("../../reusables/models/eventAccess");
 const {
   notificationAudienceMatch,
   authorizedNotificationStream,
@@ -2082,6 +2083,7 @@ router.post(
           AND (p.expires_at IS NULL OR p.expires_at > now())
           AND (p.is_archived = FALSE OR p.entity_id = $2)
           AND ${postVisibleToSQL("p", "$2")}
+          AND (p.content_type<>'event' OR ${eventPostPreviewSQL("p", "$2")} IS NOT NULL)
         LIMIT 1;
         `,
         [postID, String(entity_id)],
@@ -2095,7 +2097,7 @@ router.post(
 
       const authorID = String(postRows[0].entity_id);
       const kind = postRows[0].on_feed;
-      const postType = postRows[0].content_type === "scene" ? "scene" : undefined;
+      const postType = ["scene", "event"].includes(postRows[0].content_type) ? postRows[0].content_type : undefined;
       const targetType =
         kind === POST_KINDS.MOMENT || kind === POST_KINDS.THOUGHT
           ? kind
@@ -4125,6 +4127,7 @@ router.get(
       (postID) => CanEntityViewPost(postID, entity_id),
       (communityID) => canManageCommunityNotifications(pool, entity_id, communityID),
       (decisionID, communityID) => canReceiveCommunityDecision(pool, entity_id, decisionID, communityID),
+      (eventID) => canManageEventNotifications(pool, entity_id, eventID),
     );
     listen(redis_event, stream);
 

@@ -113,7 +113,7 @@ test("conversation lookup preserves explicit realm types with a parent", async (
   assert.equal(await context.lookup("missing"), null);
 });
 
-test("sending a Scene derives its kind from the source and keeps the existing message shapes", async () => {
+test("sending a Scene or event derives its kind from the source and keeps the existing message shapes", async () => {
   const source = fs.readFileSync(require.resolve("./index"), "utf8").replace(/\r\n/g, "\n");
   const start = source.indexOf('router.post(\n  "/sendPost"');
   const end = source.indexOf("\n/**", start);
@@ -127,7 +127,7 @@ test("sending a Scene derives its kind from the source and keeps the existing me
     pool: { query: async () => ({ rows: [{ on_feed: "feed", content_type: sourceType, entity_id: "sender" }] }) },
     SEND_POST_MAX_CONVERSATIONS: 10,
     POST_KINDS: { MOMENT: "moment", THOUGHT: "thought" }, POST_MESSAGE_TYPE: "post",
-    postVisibleToSQL: () => "TRUE", conversationTypeOf: async () => "group",
+    postVisibleToSQL: () => "TRUE", eventPostPreviewSQL: () => "'{}'::jsonb", conversationTypeOf: async () => "group",
     deliverMessage: async (_params, payload, metadata) => {
       messages.push(JSON.parse(JSON.stringify({ payload, metadata })));
       return { messageID: "message" };
@@ -144,6 +144,8 @@ test("sending a Scene derives its kind from the source and keeps the existing me
   await request("Watch this");
   sourceType = "text";
   await request("");
+  sourceType = "event";
+  await request("");
   assert.equal(messages[0].metadata.postType, "scene");
   assert.equal(messages[0].payload.messageType, "post");
   assert.equal(messages[0].payload.content, "source");
@@ -151,6 +153,8 @@ test("sending a Scene derives its kind from the source and keeps the existing me
   assert.deepEqual(messages[1].payload.replyingTo, { type: "post", id: "source" });
   assert.equal(messages[1].payload.content, "Watch this");
   assert.equal(messages[2].metadata?.postType, undefined);
+  assert.equal(messages[3].metadata.postType, "event");
+  assert.equal(messages[3].payload.messageType, "post");
 });
 
 test("chat hydration labels accessible Scenes without exposing an unavailable postcard", async () => {
@@ -167,6 +171,7 @@ test("chat hydration labels accessible Scenes without exposing an unavailable po
       if (name === "../database/postgres") return { query: async () => ({ rows: [scene] }) };
       if (name === "../models/users") return { GetEntityHandles: async () => new Map() };
       if (name === "../models/posts") return { POST_KINDS: { MOMENT: "moment", THOUGHT: "thought" }, postVisibleToSQL: () => "TRUE" };
+      if (name === "../models/eventAccess") return { eventPostPreviewSQL: () => "'{}'::jsonb" };
       assert.fail(`Unexpected dependency: ${name}`);
     },
   });
@@ -187,4 +192,15 @@ test("chat hydration labels accessible Scenes without exposing an unavailable po
   assert.equal(bare.postcard.status, "unavailable");
   assert.equal(note.replyedtarget.status, "unavailable");
   assert.equal(bare.postcard.content, undefined);
+
+  scene.content_type = "event";
+  scene.can_view = true;
+  await hydrate([bare, note], "reader");
+  assert.equal(bare.postcard.status, "unavailable");
+  assert.equal(note.replyedtarget.status, "unavailable");
+
+  scene.event = { id: "event", title: "Meetup", access: "private", venue: null };
+  await hydrate([bare, note], "reader");
+  assert.equal(bare.postcard.content.postType, "event");
+  assert.equal(note.replyedtarget.content.event, scene.event);
 });

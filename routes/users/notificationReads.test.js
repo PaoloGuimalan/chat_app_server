@@ -84,3 +84,13 @@ test("reading personal notifications never reads the community management inbox"
   await reader(rows)();
   assert.equal(rows[0].isRead, false);
 });
+
+test("an event preview requires its snapshot and never clears the event inbox receipt", async () => {
+  const rows = [summary({ type: "event_admin_activity" }), summary({ notificationID: "receipt", type: "event_admin_inbox" })];
+  const read = reader(rows);
+  await read();
+  assert.equal(rows[0].isRead, false);
+  await read({ community_summaries: [{ notificationID: "summary" }, { notificationID: "receipt" }] });
+  assert.equal(rows[0].isRead, true);
+  assert.equal(rows[1].isRead, false);
+});

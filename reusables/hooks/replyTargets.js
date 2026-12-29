@@ -30,6 +30,7 @@
 const pool = require("../database/postgres");
 const { GetEntityHandles } = require("../models/users");
 const { POST_KINDS, postVisibleToSQL } = require("../models/posts");
+const { eventPostPreviewSQL } = require("../models/eventAccess");
 
 const REPLY_TARGET_TYPES = Object.freeze({
   MESSAGE: "message",
@@ -205,6 +206,7 @@ const assertCanReplyTo = async (replyingTo, senderEntityID) => {
     WHERE p.post_id = $1
       AND p.deleted_at IS NULL
       AND ${postVisibleToSQL("p", "$2")}
+      AND (p.content_type<>'event' OR ${eventPostPreviewSQL("p", "$2")} IS NOT NULL)
     LIMIT 1;
     `,
     [target.id, String(senderEntityID)],
@@ -243,7 +245,7 @@ const repliedMessageID = (replyingTo) => {
 const POST_MESSAGE_TYPE = "post";
 const POST_MESSAGE_PREVIEW = "Sent a post";
 const postMessagePreview = (postType) =>
-  postType === "scene" ? "Sent a Scene" : POST_MESSAGE_PREVIEW;
+  ({ scene: "Sent a Scene", event: "Sent an event" }[postType] || POST_MESSAGE_PREVIEW);
 
 const PREVIEW_LABELS = {
   [REPLY_TARGET_TYPES.POST]: "Sent a post",
@@ -300,6 +302,8 @@ const loadPostTargets = async (postIDs, viewerEntityID, depth = 0) => {
       p.expires_at,
       p.expires_at IS NOT NULL AND p.expires_at <= now() AS is_expired,
       ${postVisibleToSQL("p", "$2")} AS can_view,
+      CASE WHEN p.content_type='event' AND p.deleted_at IS NULL AND ${postVisibleToSQL("p", "$2")}
+        THEN ${eventPostPreviewSQL("p", "$2")} END AS event,
       ref.reference,
       ref.reference_media_type
     FROM newsfeed_post p
@@ -360,7 +364,7 @@ const postTargetCard = (target, row, handles, viewerEntityID) => {
 
   // Archiving hides a post from everyone but its author - same as the
   // preview page does.
-  if (!row.can_view || (row.is_archived && !isAuthor)) {
+  if (!row.can_view || (row.is_archived && !isAuthor) || (row.content_type === "event" && !row.event)) {
     return { type, id: target.id, status: "unavailable", author: null };
   }
 
@@ -408,6 +412,7 @@ const postTargetCard = (target, row, handles, viewerEntityID) => {
       media_type: mediaType,
       file_type: row.file_type,
       ...(row.content_type === "scene" ? { postType: "scene" } : {}),
+      ...(row.content_type === "event" ? { postType: "event", event: row.event } : {}),
       // A share's single reference is the ORIGINAL post's id, not media.
       shared_post_id: isShare ? row.reference || null : null,
     };

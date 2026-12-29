@@ -1,6 +1,9 @@
 // Ownership uses toUserID. Community scope for personal activity is resolved
 // from its existing target post before pagination, never from an extra field.
 const { MANAGEMENT_PERMISSIONS, memberHasAnyPermissionSQL } = require('./communityNotificationPermissions');
+const { eventManagementQuery } = require('./eventAccess');
+const EVENT_ADMIN_ACTIVITY = "event_admin_activity";
+const EVENT_ADMIN_INBOX = "event_admin_inbox";
 const MANAGEMENT_NOTIFICATION_TYPES = [
   "community_join_request",
   "community_admin_activity",
@@ -27,7 +30,7 @@ const notificationReadMatch = (viewerID, summaries = []) => {
   if (!Array.isArray(summaries) || summaries.length > 500) {
     throw new TypeError("Invalid community notification read snapshots");
   }
-  const snapshots = summaries.map((item) => {
+  const snapshots = summaries.flatMap((item) => {
     if (
       !item ||
       typeof item.notificationID !== "string" ||
@@ -39,16 +42,16 @@ const notificationReadMatch = (viewerID, summaries = []) => {
     ) {
       throw new TypeError("Invalid community notification read snapshot");
     }
-    return {
-      type: "community_admin_activity",
-      notificationID: item.notificationID,
-    };
+    return ["community_admin_activity", EVENT_ADMIN_ACTIVITY].map(type => ({
+      type, notificationID: item.notificationID,
+    }));
   });
   return {
     toUserID: viewerID,
     type: { $ne: "community_admin_inbox" },
     isRead: false,
-    $or: [{ type: { $ne: "community_admin_activity" } }, ...snapshots],
+    $and: [{ type: { $ne: EVENT_ADMIN_INBOX } }],
+    $or: [{ $and: [{ type: { $ne: "community_admin_activity" } }, { type: { $ne: EVENT_ADMIN_ACTIVITY } }] }, ...snapshots],
   };
 };
 
@@ -134,20 +137,25 @@ const notificationAudienceMatch = async (
       viewerID,
     ));
   const { rows } = await client.query(
-    `SELECT r.id, r.entity_id,
+    `SELECT r.id, r.entity_id, 'community' AS scope,
             (r.is_active = TRUE AND m.entity_id IS NOT NULL) AS member_allowed,
             (r.is_active = TRUE AND COALESCE(${memberHasAnyPermissionSQL('m', 'member_role')}, FALSE)) AS management_allowed
      FROM community_realm r
      LEFT JOIN community_member m ON m.realm_id = r.id AND m.entity_id = $1
      LEFT JOIN entity_role member_role ON member_role.id = m.role_id
-     WHERE r.type = 'community'`,
+     WHERE r.type = 'community'
+     UNION ALL
+     SELECT managed_event.id, managed_event.entity_id, 'event' AS scope, TRUE, TRUE
+     FROM (${eventManagementQuery}) managed_event`,
     [viewerID],
   );
-  const blocked = rows
+  const managedEvents = rows.filter(row => row.scope === "event").map(row => String(row.id));
+  const communities = rows.filter(row => row.scope !== "event");
+  const blocked = communities
     .filter((row) => !row.member_allowed)
     .map((row) => String(row.entity_id));
   const managed = [];
-  for (const row of rows) {
+  for (const row of communities) {
     if (
       row.management_allowed &&
       (await hasManagementPermission(viewerID, row.id, checkPermission))
@@ -164,7 +172,13 @@ const notificationAudienceMatch = async (
   return {
     $and: [
       match,
-      { type: { $nin: ["community_join_request", "community_admin_inbox"] } },
+      { type: { $nin: ["community_join_request", "community_admin_inbox", EVENT_ADMIN_INBOX] } },
+      {
+        $or: [
+          { type: { $ne: EVENT_ADMIN_ACTIVITY } },
+          { "target.type": "event", "target.supportingID": { $in: managedEvents } },
+        ],
+      },
       {
         $or: [
           { type: { $ne: "community_admin_activity" } },
@@ -214,10 +228,15 @@ const authorizedNotificationStream = (
   authorize,
   authorizeManagement = async () => false,
   authorizeDecision = async () => false,
+  authorizeEvent = async () => false,
 ) => ({
   async sse(event, payload) {
     const target = payload?.result;
-    if (target?.type === 'community_post_decision') {
+    if (target?.type === EVENT_ADMIN_ACTIVITY) {
+      try {
+        if (!(await authorizeEvent(target.event_id))) return;
+      } catch { return; }
+    } else if (target?.type === 'community_post_decision') {
       try {
         if (!(await authorizeDecision(target.review_decision_id, target.community_entity_id))) return;
       } catch { return; }
@@ -379,6 +398,7 @@ const normalizeCommunityNotifications = async (client, items) => {
 };
 
 module.exports = {
+  EVENT_ADMIN_ACTIVITY,
   notificationDecisionProofs,
   canReceiveCommunityDecision,
   MANAGEMENT_NOTIFICATION_TYPES,

@@ -54,7 +54,7 @@
 
 const crypto = require("crypto");
 const { ACTIONS_BY_TYPE } = require("./notificationactions");
-const { MANAGEMENT_NOTIFICATION_TYPES, isCommunityManagementNotification, notificationSortStages } = require("./communityNotifications");
+const { EVENT_ADMIN_ACTIVITY, MANAGEMENT_NOTIFICATION_TYPES, isCommunityManagementNotification, notificationSortStages } = require("./communityNotifications");
 
 /// One groupable action. `by` says which "thing" the rows must share:
 ///   target        - target.supportingID (the post)
@@ -239,7 +239,7 @@ const communityOf = (communities) => {
 const groupKeyExpression = (specs = GROUP_SPECS, communities = []) => ({
   $switch: {
     branches: [
-      ...MANAGEMENT_NOTIFICATION_TYPES.map((type) => ({
+      ...[...MANAGEMENT_NOTIFICATION_TYPES, EVENT_ADMIN_ACTIVITY].map((type) => ({
         case: { $eq: ["$type", type] },
         then: { single: "$_id" },
       })),
@@ -288,7 +288,7 @@ const groupKeyExpression = (specs = GROUP_SPECS, communities = []) => ({
 /// to label a group. Null for a group of one.
 const specFor = (doc, specs = GROUP_SPECS) => {
   if (!doc) return null;
-  if (isCommunityManagementNotification(doc)) return null;
+  if (isCommunityManagementNotification(doc) || doc.type === EVENT_ADMIN_ACTIVITY) return null;
   if (doc.community_entity_id) return { family: "community", by: "community", memberActions: true };
   for (const spec of specs) {
     if (doc.type !== spec.type) continue;
