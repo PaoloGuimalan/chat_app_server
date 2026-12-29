@@ -88,6 +88,31 @@ test("query failures keep the existing error response", async () => {
   } });
 });
 
+test("conversation lookup preserves explicit realm types with a parent", async () => {
+  const source = fs.readFileSync(require.resolve("./index"), "utf8");
+  const start = source.indexOf("const conversationTypeOf =");
+  const end = source.indexOf("/**", start);
+  const { effectiveRealmKind } = require("../../reusables/models/permissionApplicability");
+  let realm;
+  const context = {
+    assertMessagingTarget: async () => {},
+    Conversations: { findOne: () => ({ lean: async () => null }) },
+    effectiveRealmKind,
+    pool: { query: async () => ({ rows: realm ? [realm] : [] }) },
+  };
+  vm.runInNewContext(source.slice(start, end) + "\nthis.lookup = conversationTypeOf;", context);
+
+  for (const [type, parent_id, expected] of [
+    ["group", null, "group"], ["group", "server", "channel"], ["channel", "server", "channel"],
+    ["voice", "server", "voice"], ["conference", "event", "conference"],
+  ]) {
+    realm = { type, parent_id };
+    assert.equal(await context.lookup("room"), expected);
+  }
+  realm = null;
+  assert.equal(await context.lookup("missing"), null);
+});
+
 test("sending a Scene derives its kind from the source and keeps the existing message shapes", async () => {
   const source = fs.readFileSync(require.resolve("./index"), "utf8").replace(/\r\n/g, "\n");
   const start = source.indexOf('router.post(\n  "/sendPost"');

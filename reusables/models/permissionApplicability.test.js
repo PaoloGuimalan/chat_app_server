@@ -21,3 +21,11 @@ test('malformed or absent realm applicability denies rather than granting a wild
   assert.equal(permissionApplies({ scope: 'global' }, null), true);
   assert.equal(permissionApplies({ scope: 'entity_type' }, { type: 'community' }), true);
 });
+
+test('adding events to a shared grant preserves its existing community applicability', () => {
+  const { permissionApplies } = require('./permissionApplicability');
+  const entry = { scope: 'realm', realm_types: ['community', 'event'] };
+  assert.equal(permissionApplies(entry, { type: 'community' }), true);
+  assert.equal(permissionApplies(entry, { type: 'event' }), true);
+  assert.equal(permissionApplies(entry, { type: 'page' }), false);
+});

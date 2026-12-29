@@ -1,4 +1,4 @@
-const canUseMessaging = (realmType) => realmType !== "community";
+const canUseMessaging = (realmType) => !["community", "event"].includes(realmType);
 const { effectiveRealmAccess, unavailable } = require('./realmAccess');
 
 // Accept realm IDs, entity IDs and slugs: message routes support all three.

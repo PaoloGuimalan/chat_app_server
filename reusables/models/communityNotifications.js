@@ -316,6 +316,12 @@ const normalizeCommunityNotifications = async (client, items) => {
       destination?.community_name || item.community_name || null;
     const isScene = destination.content_type === "scene";
     const noun = isScene ? "Scene" : "post";
+    if (item.type === "event_post_created" && destination.content_type === "event" &&
+        String(item.referenceID) === String(destination.post_id)) {
+      item.fromUserID = communityID;
+      item.is_anonymous = false;
+      continue;
+    }
     if (item.type === "tag_notification" && String(item.referenceID) === String(destination.post_id)) {
       const named = destination.post_live && !destination.post_is_anonymous && !item.is_anonymous;
       const subject = named

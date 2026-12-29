@@ -329,6 +329,20 @@ test("trusted community media notices keep their community avatar and specific m
   assert.equal(comment.fromUserID, "maya");
 });
 
+test("a community event announcement retains its sender, wording and post target", async () => {
+  const target = { type: "post", supportingID: "event-post" };
+  const content = { headline: "New event", details: "Your community announced an event." };
+  const item = { type: "event_post_created", fromUserID: "garden", referenceID: "event-post", target, content };
+  const client = { query: async (sql) => ({ rows: sql.includes("FROM newsfeed_post p") ? [
+    { post_id: "event-post", community_entity_id: "garden", community_name: "Garden Club", content_type: "event" },
+  ] : [] }) };
+  await normalizeCommunityNotifications(client, [item]);
+  assert.equal(item.fromUserID, "garden");
+  assert.equal(item.is_anonymous, false);
+  assert.deepEqual(item.target, target);
+  assert.deepEqual(item.content, content);
+});
+
 test("personal lists retain read previews while excluding management inbox rows and legacy summaries", async () => {
   const database = { query: async () => ({ rows: [{ id: "club", entity_id: "garden", member_allowed: true, management_allowed: true }] }) };
   const filter = await notificationAudienceMatch(database, { toUserID: "viewer" }, "viewer", allowManagement);

@@ -4,6 +4,7 @@ const express = require("express");
 const router = express.Router();
 const { assertMessagingTarget } = require("../../reusables/models/realmCapabilities");
 const { activeRealmSQL, withActiveRealmWrite } = require("../../reusables/models/realmAccess");
+const { effectiveRealmKind } = require("../../reusables/models/permissionApplicability");
 const {
   notificationAudienceMatch,
   authorizedNotificationStream,
@@ -1987,8 +1988,7 @@ const conversationTypeOf = async (conversationID) => {
     `SELECT type, parent_id FROM community_realm WHERE realm_id = $1 AND is_active = TRUE`,
     [conversationID],
   );
-  if (!rows[0]) return null;
-  return rows[0].parent_id ? "channel" : rows[0].type;
+  return effectiveRealmKind(rows[0]) ?? null;
 };
 
 /**
@@ -2283,7 +2283,7 @@ router.get("/sendPostTargets", jwtchecker, async (req, res) => {
       JOIN community_realm r ON r.realm_id = m.realm_id AND ${activeRealmSQL("r")}
       LEFT JOIN community_realm s ON s.realm_id = r.parent_id
       WHERE m.entity_id = $1
-        AND (r.type = 'group' OR r.parent_id IS NOT NULL)
+        AND (r.type = 'group' OR r.type = 'channel')
         AND ($2 = '' OR r.name ILIKE $3 OR s.name ILIKE $3)
       ORDER BY s.name NULLS FIRST, r.name
       LIMIT 100;

@@ -46,6 +46,7 @@ const {
   formatToDesiredStructure,
 } = require("../../reusables/hooks/transformers");
 const { isRealmMember } = require("../../reusables/models/realms");
+const { eventConferenceContext } = require("../../reusables/models/eventConference");
 const { assertMessagingTarget } = require("../../reusables/models/realmCapabilities");
 const { listCommands } = require("../../reusables/hooks/commandResolver");
 const {
@@ -564,7 +565,7 @@ router.get(
       } else {
         const { rows: realmRows } = await pool.query(
           `
-            SELECT realm_id, type
+            SELECT realm_id, type, parent_id
             FROM community_realm
             WHERE realm_id = $1 OR slug = $1
             LIMIT 1
@@ -583,6 +584,19 @@ router.get(
         // :type route param, since that param is only used above to branch
         // single-vs-group and isn't validated against the actual realm.
         const isConferenceRealm = realmRows[0].type === "conference";
+        const eventConference = await eventConferenceContext(pool, realmRows[0], entity_id);
+        const withEventConference = (formatted) => {
+          if (eventConference) {
+            formatted.is_member = true;
+            formatted.conversationInfo.event_id = eventConference.id;
+            formatted.conversationInfo.event_name = eventConference.title;
+            formatted.conversationInfo.event_host_name = eventConference.host_name;
+            formatted.conversationInfo.starts_at = eventConference.starts_at;
+            formatted.conversationInfo.expires_at = eventConference.ends_at;
+            formatted.conversationInfo.event_can_join = eventConference.can_join;
+          }
+          return formatted;
+        };
 
         // Was previously missing - any authenticated account could load any
         // group/channel's full member list and details just by knowing its
@@ -613,7 +627,7 @@ router.get(
           }
 
           const lobbyResult = { ...result, usersWithInfo: [] };
-          const formattedResult = formatToDesiredStructure(lobbyResult);
+          const formattedResult = withEventConference(formatToDesiredStructure(lobbyResult));
           formattedResult.chatHistory = null;
 
           const encodedResult = createJWT({ data: formattedResult });
@@ -631,7 +645,7 @@ router.get(
           resolvedConversationID,
           entity_id,
         );
-        const formattedResult = formatToDesiredStructure(result);
+        const formattedResult = withEventConference(formatToDesiredStructure(result));
 
         const receivers = await GetAllReceivers(resolvedConversationID);
 

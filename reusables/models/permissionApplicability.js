@@ -1,5 +1,5 @@
 // Keep aligned with entity/services/permission_applicability.py.
-const REALM_TYPES = Object.freeze(['channel', 'community', 'conference', 'group', 'page', 'server', 'voice']);
+const REALM_TYPES = Object.freeze(['channel', 'community', 'conference', 'event', 'group', 'page', 'server', 'voice']);
 
 function effectiveRealmKind(realm) {
   return realm?.type === 'group' && realm.parent_id ? 'channel' : realm?.type;

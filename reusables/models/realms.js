@@ -3,6 +3,7 @@ const { AddNewMemberToContacts } = require("./messages");
 const Conversations = require("../../schema/messages/conversation");
 const { assertMessagingTarget, canUseMessaging } = require("./realmCapabilities");
 const { effectiveRealmAccess, unavailable } = require('./realmAccess');
+const { eventConferenceContext } = require('./eventConference');
 
 const isRealmMember = async (realm_id, entity_id, { forMessaging = true } = {}) => {
   if (forMessaging) await assertMessagingTarget(pool, realm_id, entity_id);
@@ -14,6 +15,11 @@ const isRealmMember = async (realm_id, entity_id, { forMessaging = true } = {}) 
   if (realm_row.length > 0) {
     const realm = realm_row[0];
     if (!(await effectiveRealmAccess(pool, realm)).allowed) throw unavailable();
+    const event = await eventConferenceContext(pool, realm, entity_id);
+    if (event) {
+      if (!event.can_join) throw Object.assign(new Error("This event conference is not open."), { code: "EVENT_CONFERENCE_WAITING" });
+      return realm;
+    }
     if (forMessaging && !canUseMessaging(realm.type)) {
       throw new Error("Communities do not support messaging");
     }
