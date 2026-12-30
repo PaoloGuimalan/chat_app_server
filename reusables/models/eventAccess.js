@@ -73,11 +73,12 @@ const eventPostPreviewSQL = (post, viewer) => `(
     coalesce(override.ends_at_override, CASE WHEN slot.value=slot.first THEN s.ends_at ELSE
       (((s.ends_at AT TIME ZONE s.time_zone) + (slot.value-slot.first)*interval '1 day') AT TIME ZONE s.time_zone) END) AS ends_at) times
   LEFT JOIN map_place place ON place.id=CASE WHEN override.override_venue THEN override.place_override_id ELSE s.place_id END
+  LEFT JOIN map_item bookmark ON bookmark.id=CASE WHEN override.override_venue THEN override.map_item_override_id ELSE s.map_item_id END
   CROSS JOIN LATERAL (SELECT
-    coalesce(place.latitude, CASE WHEN override.override_venue THEN override.pin_latitude_override ELSE s.pin_latitude END) AS latitude,
-    coalesce(place.longitude, CASE WHEN override.override_venue THEN override.pin_longitude_override ELSE s.pin_longitude END) AS longitude,
-    coalesce(nullif(CASE WHEN override.override_venue THEN override.venue_label_override ELSE s.venue_label END,''),place.name,'') AS label,
-    coalesce(nullif(CASE WHEN override.override_venue THEN override.venue_address_override ELSE s.venue_address END,''),place.address,'') AS address
+    coalesce(place.latitude, bookmark.latitude, CASE WHEN override.override_venue THEN override.pin_latitude_override ELSE s.pin_latitude END) AS latitude,
+    coalesce(place.longitude, bookmark.longitude, CASE WHEN override.override_venue THEN override.pin_longitude_override ELSE s.pin_longitude END) AS longitude,
+    coalesce(nullif(CASE WHEN override.override_venue THEN override.venue_label_override ELSE s.venue_label END,''),nullif(bookmark.name,''),place.name,'') AS label,
+    coalesce(nullif(CASE WHEN override.override_venue THEN override.venue_address_override ELSE s.venue_address END,''),nullif(bookmark.address,''),place.address,'') AS address
   ) venue
   CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM community_member m JOIN entity_role role
     ON role.id=m.role_id AND role.realm_id=m.realm_id WHERE m.realm_id=event.id AND m.entity_id=${viewer}) AS present) attendee
