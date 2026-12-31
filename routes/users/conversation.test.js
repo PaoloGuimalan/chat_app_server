@@ -173,6 +173,20 @@ test("sending a Scene or event derives its kind from the source and keeps the ex
   assert.deepEqual(messages[4].metadata.event, snapshot);
 });
 
+test("event sharing checks event membership or management without dropping the host scope", async () => {
+  const { eventForSharing } = require("../../reusables/models/eventAccess");
+  const client = { query: async (sql, args) => {
+    assert.deepEqual(args, ["event-id", null, "active-entity"]);
+    assert.match(sql, /AND s\.access<>'only_me'/);
+    assert.match(sql, /member\.realm_id=host\.id AND member\.entity_id=\$3/);
+    assert.match(sql, /AND \(attendee\.present OR \(event\.created_by_id=\$3/);
+    assert.match(sql, /m\.realm_id=event\.id AND m\.entity_id=\$3/);
+    assert.match(sql, /entity_block/);
+    return { rows: [{ event: { id: "event-id" } }] };
+  } };
+  assert.deepEqual(await eventForSharing(client, "active-entity", { event_id: "event-id" }), { id: "event-id" });
+});
+
 test("shared event snapshots are refreshed once and inaccessible event details are redacted", async () => {
   const { refreshSharedEventMessages, sharedEventReference } = require("../../reusables/models/eventAccess");
   const event = { id: "first", occurrence_id: "2027-01-09" };

@@ -61,9 +61,14 @@ const sharedEventPreviewSQL = (eventID, occurrence, viewer, guard = "TRUE") => `
       AND s.canceled_at IS NULL AND override.canceled_at IS NULL AND (times.ends_at>now() OR s.repeat_frequency<>'none'),
     'host', jsonb_build_object('entity_id', s.host_entity_id, 'realm_id', identity.id, 'type', coalesce(identity.type,'user'),
       'name', coalesce(identity.name, nullif(trim(concat_ws(' ', account.first_name, account.last_name)), ''), account.username, s.title),
-      'profile', coalesce(identity.profile, account.profile)),
+      'profile', coalesce(identity.profile, account.profile),
+      'is_verified', coalesce(identity.is_verified, account.is_badged, false)),
     'community', CASE WHEN host.type='community' THEN jsonb_build_object(
-      'entity_id', host.entity_id, 'realm_id', host.id, 'type', host.type, 'name', host.name, 'profile', host.profile) END
+      'entity_id', host.entity_id, 'realm_id', host.id, 'type', host.type, 'name', host.name,
+      'profile', host.profile, 'is_verified', host.is_verified) END,
+    'group', CASE WHEN host.type='group' THEN jsonb_build_object(
+      'entity_id', host.entity_id, 'realm_id', host.id, 'type', host.type, 'name', host.name,
+      'profile', host.profile, 'is_verified', host.is_verified) END
   )
   FROM event_series s JOIN community_realm event ON event.id=s.realm_id
   LEFT JOIN community_realm host ON host.id=event.parent_id
@@ -113,7 +118,7 @@ async function eventForSharing(client, viewer, value) {
       (occurrence !== null && (!date || !Number.isFinite(+date) || date.getUTCFullYear() < 1 ||
         date.toISOString().slice(0, 10) !== occurrence))) return null;
   const { rows } = await client.query(
-    `SELECT ${sharedEventPreviewSQL("$1", "$2", "$3", eventManagerSQL("$3"))} AS event`,
+    `SELECT ${sharedEventPreviewSQL("$1", "$2", "$3", `attendee.present OR ${eventManagerSQL("$3")}`)} AS event`,
     [id, occurrence, String(viewer)],
   );
   return rows[0]?.event ?? null;
