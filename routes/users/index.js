@@ -5,7 +5,7 @@ const router = express.Router();
 const { assertMessagingTarget } = require("../../reusables/models/realmCapabilities");
 const { activeRealmSQL, withActiveRealmWrite } = require("../../reusables/models/realmAccess");
 const { effectiveRealmKind } = require("../../reusables/models/permissionApplicability");
-const { canManageEventNotifications, eventPostPreviewSQL } = require("../../reusables/models/eventAccess");
+const { canManageEventNotifications, eventPostPreviewSQL, eventForSharing, refreshSharedEventMessages, sharedEventReference } = require("../../reusables/models/eventAccess");
 const {
   notificationAudienceMatch,
   authorizedNotificationStream,
@@ -1607,7 +1607,7 @@ const checkExistingMessageID = async (messageID) => {
  * Throws on a bad payload or a sender who is not in the conversation, and
  * with `saveFailed` set when the write itself fails.
  */
-const deliverMessage = async (params, decodedToken, { postType } = {}) => {
+const deliverMessage = async (params, decodedToken, { postType, event } = {}) => {
   const userID = params.userID;
   const username = params.username;
   const id = params.id;
@@ -1686,7 +1686,7 @@ const deliverMessage = async (params, decodedToken, { postType } = {}) => {
   // so ("Sent a post"), where both would otherwise be blank. Never stored as
   // the message's content.
   const previewText =
-    String(decodedToken.messageType) === POST_MESSAGE_TYPE
+    event ? "Shared an event" : String(decodedToken.messageType) === POST_MESSAGE_TYPE
       ? postMessagePreview(postType)
       : sanitizedContent || replyPreviewLabel(replyingTo) || "";
 
@@ -1706,7 +1706,10 @@ const deliverMessage = async (params, decodedToken, { postType } = {}) => {
     sender: sender,
     receivers: [], // receivers
     seeners: seeners,
-    content: sanitizedContent,
+    content: event ? {
+      ...sharedEventReference(event), shared_event: true,
+      text: sanitizedContent, event: { ...event, joined: false, can_manage: false, attendance: "none", invite_id: null },
+    } : sanitizedContent,
     // messageDate: messageDate,
     isReply: isReply,
     replyingTo: replyingTo,
@@ -2026,6 +2029,7 @@ router.post(
     try {
       const decodedToken = jwt.verify(req.body.token, JWT_SECRET);
       const postID = String(decodedToken.postID || "");
+      const eventReference = decodedToken.sharedEvent;
       const note =
         typeof decodedToken.content === "string" ? decodedToken.content : "";
 
@@ -2054,10 +2058,10 @@ router.post(
           return true;
         });
 
-      if (!postID) {
+      if ((!postID && !eventReference) || (postID && eventReference)) {
         return res
           .status(400)
-          .send({ status: false, message: "No post to send" });
+          .send({ status: false, message: "Choose one post or event to send" });
       }
       if (targets.length === 0) {
         return res
@@ -2067,14 +2071,18 @@ router.post(
       if (targets.length > SEND_POST_MAX_CONVERSATIONS) {
         return res.status(400).send({
           status: false,
-          message: `A post can be sent to at most ${SEND_POST_MAX_CONVERSATIONS} chats at once`,
+          message: `You can share to at most ${SEND_POST_MAX_CONVERSATIONS} chats at once`,
         });
       }
 
       // The sender must be able to read the post themselves, and it must
       // still be live. 404 for all of it: whether a post they cannot see
       // exists is not something to confirm.
-      const { rows: postRows } = await pool.query(
+      const event = eventReference ? await eventForSharing(pool, entity_id, eventReference) : null;
+      if (eventReference && !event) {
+        return res.status(404).send({ status: false, message: "Event not available" });
+      }
+      const postRows = event ? [] : (await pool.query(
         `
         SELECT p.entity_id, p.on_feed, p.content_type
         FROM newsfeed_post p
@@ -2087,17 +2095,17 @@ router.post(
         LIMIT 1;
         `,
         [postID, String(entity_id)],
-      );
+      )).rows;
 
-      if (postRows.length === 0) {
+      if (!event && postRows.length === 0) {
         return res
           .status(404)
           .send({ status: false, message: "Post not available" });
       }
 
-      const authorID = String(postRows[0].entity_id);
-      const kind = postRows[0].on_feed;
-      const postType = ["scene", "event"].includes(postRows[0].content_type) ? postRows[0].content_type : undefined;
+      const authorID = String(postRows[0]?.entity_id || "");
+      const kind = postRows[0]?.on_feed;
+      const postType = ["scene", "event"].includes(postRows[0]?.content_type) ? postRows[0].content_type : undefined;
       const targetType =
         kind === POST_KINDS.MOMENT || kind === POST_KINDS.THOUGHT
           ? kind
@@ -2137,7 +2145,11 @@ router.post(
           const hasNote = !!String(note || "").trim();
           const { messageID } = await deliverMessage(
             req.params,
-            hasNote
+            event
+              ? {
+                pendingID: null, conversationID, conversationType, content: note,
+                messageType: "event", isReply: false, replyingTo: "",
+              } : hasNote
               ? {
                 pendingID: null,
                 conversationID,
@@ -2156,7 +2168,7 @@ router.post(
                 isReply: false,
                 replyingTo: "",
               },
-            { postType },
+            { postType, ...(event ? { event } : {}) },
           );
           results.push({ ...target, conversationID, status: true, messageID });
         } catch (err) {
@@ -2173,7 +2185,7 @@ router.post(
 
       const sent = results.filter((result) => result.status).length;
 
-      if (sent > 0) {
+      if (sent > 0 && !event) {
         updateRankingScore(postID, "share", false);
         if (authorID !== String(entity_id)) {
           interactionScoreBump(entity_id, authorID, "SHARE", false);
@@ -2575,7 +2587,7 @@ router.get("/initConversationList", jwtchecker, async (req, res) => {
 
         return {
           ...final_mp,
-          content: final_mp.isDeleted ? "" : final_mp.content,
+          content: final_mp.isDeleted ? "" : final_mp.content?.shared_event === true ? "Shared an event" : final_mp.content,
           users: involvedUsers,
         };
       });
@@ -2725,6 +2737,10 @@ router.get(
         // thoughts alike. Live messages need nothing extra: MessagesTrigger
         // only announces the conversation, and the client reloads it here.
         await hydrateReplyTargets(mutatedMessagesArray, entity_id);
+        await refreshSharedEventMessages(pool, [
+          ...mutatedMessagesArray,
+          ...mutatedMessagesArray.flatMap((message) => message.replyedmessage || []),
+        ], entity_id);
 
         // Stored as {type, id}; sent the way every installed app build reads
         // it - the replied-to message id, or "" (see legacyReplyingTo).

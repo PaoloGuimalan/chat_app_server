@@ -19,6 +19,7 @@ function endpoint(overrides = {}) {
     GetConversationMessages: async () => ({ messages: [], total: 0 }),
     pool: { query: async () => ({ rows: [] }) },
     hydrateReplyTargets: async () => {},
+    refreshSharedEventMessages: require("../../reusables/models/eventAccess").refreshSharedEventMessages,
     legacyReplyingTo: (reply) => typeof reply === "string" ? reply
       : reply?.type === "message" ? reply.id : "",
     jwt, JWT_SECRET: "conversation-contract-test", console: { log: () => {} },
@@ -120,6 +121,8 @@ test("sending a Scene or event derives its kind from the source and keeps the ex
   let sendPost;
   const messages = [];
   let sourceType = "scene";
+  const eventReference = { event_id: "event-1", occurrence_id: "2027-01-09" };
+  const snapshot = { id: "event-1", occurrence_id: "2027-01-09", title: "Harbor sketch walk" };
   vm.runInNewContext(source.slice(start, end), {
     router: { post: (_path, ...handlers) => { sendPost = handlers.at(-1); } },
     jwtchecker: () => {}, requiresPermission: () => {},
@@ -128,6 +131,11 @@ test("sending a Scene or event derives its kind from the source and keeps the ex
     SEND_POST_MAX_CONVERSATIONS: 10,
     POST_KINDS: { MOMENT: "moment", THOUGHT: "thought" }, POST_MESSAGE_TYPE: "post",
     postVisibleToSQL: () => "TRUE", eventPostPreviewSQL: () => "'{}'::jsonb", conversationTypeOf: async () => "group",
+    eventForSharing: async (_pool, actor, ref) => {
+      assert.equal(actor, "sender");
+      assert.deepEqual(ref, eventReference);
+      return snapshot;
+    },
     deliverMessage: async (_params, payload, metadata) => {
       messages.push(JSON.parse(JSON.stringify({ payload, metadata })));
       return { messageID: "message" };
@@ -155,6 +163,39 @@ test("sending a Scene or event derives its kind from the source and keeps the ex
   assert.equal(messages[2].metadata?.postType, undefined);
   assert.equal(messages[3].metadata.postType, "event");
   assert.equal(messages[3].payload.messageType, "post");
+  await sendPost({ params: { entity_id: "sender" }, body: { token: {
+    sharedEvent: eventReference, content: "See you there",
+    targets: [{ kind: "conversation", id: "conversation" }],
+  } } }, { send: (body) => assert.equal(body.status, true) });
+  assert.equal(messages[4].payload.messageType, "event");
+  assert.equal(messages[4].payload.replyingTo, "");
+  assert.equal(messages[4].payload.content, "See you there");
+  assert.deepEqual(messages[4].metadata.event, snapshot);
+});
+
+test("shared event snapshots are refreshed once and inaccessible event details are redacted", async () => {
+  const { refreshSharedEventMessages, sharedEventReference } = require("../../reusables/models/eventAccess");
+  const event = { id: "first", occurrence_id: "2027-01-09" };
+  assert.equal(sharedEventReference({ ...event, repeat_frequency: "none" }).occurrence_id, null);
+  assert.equal(sharedEventReference({ ...event, repeat_frequency: "weekly" }).occurrence_id, event.occurrence_id);
+  const shared = (id) => ({
+    messageType: "event",
+    content: { event_id: id, shared_event: true, text: "A note", event: { title: "Stored title" } },
+  });
+  const first = shared("first"), duplicate = shared("first"), denied = shared("denied");
+  const client = { query: async (_sql, [references, viewer]) => {
+    assert.equal(viewer, "reader");
+    const rows = JSON.parse(references);
+    assert.equal(rows.length, 2);
+    return { rows: rows.map(({key, id}) => ({
+      key, event: id === "denied" ? null : { id, title: "Updated title" },
+    })) };
+  } };
+  await refreshSharedEventMessages(client, [first, duplicate, denied], "reader");
+  assert.equal(first.content.event.title, "Updated title");
+  assert.deepEqual(duplicate.content, first.content);
+  assert.equal(denied.content.event, null);
+  assert.equal(denied.content.text, "");
 });
 
 test("chat hydration labels accessible Scenes without exposing an unavailable postcard", async () => {

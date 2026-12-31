@@ -40,7 +40,7 @@ async function canManageEventNotifications(client, viewer, eventID) {
 
 // A shared post is read for each recipient. This projection carries the
 // locator and schedule and omits meeting credentials and private venue data.
-const eventPostPreviewSQL = (post, viewer) => `(
+const sharedEventPreviewSQL = (eventID, occurrence, viewer, guard = "TRUE") => `(
   SELECT jsonb_build_object(
     'id', event.id, 'occurrence_id', slot.value,
     'title', coalesce(override.title_override,s.title),
@@ -66,10 +66,11 @@ const eventPostPreviewSQL = (post, viewer) => `(
   LEFT JOIN community_realm host ON host.id=event.parent_id
   LEFT JOIN user_account account ON account.entity_id=event.created_by_id
   CROSS JOIN LATERAL (SELECT (s.starts_at AT TIME ZONE s.time_zone)::date AS first,
-    coalesce(s.next_reminder_slot, (s.starts_at AT TIME ZONE s.time_zone)::date) AS value) slot
+    coalesce((${occurrence})::date, s.next_reminder_slot, (s.starts_at AT TIME ZONE s.time_zone)::date) AS value) slot
   LEFT JOIN event_occurrence_override override ON override.series_id=event.id AND override.original_local_date=slot.value
   CROSS JOIN LATERAL (SELECT coalesce(override.starts_at_override,
-    CASE WHEN slot.value=slot.first THEN s.starts_at ELSE s.next_reminder_at + interval '1 hour' END) AS starts_at,
+    CASE WHEN slot.value=slot.first THEN s.starts_at ELSE
+      (((s.starts_at AT TIME ZONE s.time_zone) + (slot.value-slot.first)*interval '1 day') AT TIME ZONE s.time_zone) END) AS starts_at,
     coalesce(override.ends_at_override, CASE WHEN slot.value=slot.first THEN s.ends_at ELSE
       (((s.ends_at AT TIME ZONE s.time_zone) + (slot.value-slot.first)*interval '1 day') AT TIME ZONE s.time_zone) END) AS ends_at) times
   LEFT JOIN map_place place ON place.id=CASE WHEN override.override_venue THEN override.place_override_id ELSE s.place_id END
@@ -84,12 +85,64 @@ const eventPostPreviewSQL = (post, viewer) => `(
     ON role.id=m.role_id AND role.realm_id=m.realm_id WHERE m.realm_id=event.id AND m.entity_id=${viewer}) AS present) attendee
   LEFT JOIN LATERAL (SELECT i.id, i.kind FROM community_invite i WHERE i.realm_id=event.id AND i.target_entity_id=${viewer}
     AND i.status='pending' ORDER BY i.created_at DESC LIMIT 1) invite ON NOT attendee.present
-  WHERE event.id=${post}.details ->> 'event_id' AND s.announcement_reference=${post}.post_id
-    AND s.host_entity_id=${post}.entity_id AND s.access<>'only_me' AND ${eventHostAccessSQL(viewer)}
+  WHERE event.id=(${eventID}) AND s.access<>'only_me' AND ${eventHostAccessSQL(viewer)} AND (${guard})
+    AND ((${occurrence})::date IS NULL OR override.id IS NOT NULL OR (slot.value>=slot.first AND (slot.value=slot.first OR s.repeat_frequency='daily'
+      OR (s.repeat_frequency='weekly' AND s.repeat_weekdays @> to_jsonb(ARRAY[extract(isodow FROM slot.value)::int-1])))))
     AND (s.announcement_audience IS DISTINCT FROM 'connections' OR attendee.present OR invite.kind='invite'
       OR ${eventManagerSQL(viewer)} OR EXISTS (SELECT 1 FROM entity_connection connection WHERE connection.status
         AND ((connection.action_by_id=${viewer} AND connection.involved_entity_id=s.host_entity_id)
           OR (connection.involved_entity_id=${viewer} AND connection.action_by_id=s.host_entity_id))))
 )`;
 
-module.exports = { canManageEventNotifications, eventManagementQuery, eventPostPreviewSQL };
+const eventPostPreviewSQL = (post, viewer) => sharedEventPreviewSQL(
+  `coalesce(${post}.details #>> '{shared_event,event_id}', ${post}.details ->> 'event_id')`,
+  `${post}.details #>> '{shared_event,occurrence_id}'`, viewer,
+  `(${post}.details ? 'shared_event' OR (s.announcement_reference=${post}.post_id AND s.host_entity_id=${post}.entity_id))`,
+);
+
+async function eventForSharing(client, viewer, value) {
+  const id = value?.event_id;
+  const occurrence = value?.occurrence_id ?? null;
+  const date = typeof occurrence === "string" && /^\d{4}-\d{2}-\d{2}$/.test(occurrence)
+    ? new Date(occurrence + "T00:00:00Z") : null;
+  if (typeof id !== "string" || !id || id.length > 150 ||
+      (occurrence !== null && (!date || !Number.isFinite(+date) || date.getUTCFullYear() < 1 ||
+        date.toISOString().slice(0, 10) !== occurrence))) return null;
+  const { rows } = await client.query(
+    `SELECT ${sharedEventPreviewSQL("$1", "$2", "$3", eventManagerSQL("$3"))} AS event`,
+    [id, occurrence, String(viewer)],
+  );
+  return rows[0]?.event ?? null;
+}
+
+function sharedEventReference(event) {
+  return {
+    event_id: String(event.id),
+    occurrence_id: event.repeat_frequency === "none" ? null : event.occurrence_id,
+  };
+}
+
+async function refreshSharedEventMessages(client, messages, viewer) {
+  const shared = messages.filter((message) => message.messageType === "event" && message.content?.shared_event === true);
+  if (!shared.length) return;
+  const references = [...new Map(shared.map(({ content }) => {
+    const value = { id: content.event_id, occurrence: content.occurrence_id ?? null };
+    return [JSON.stringify(value), value];
+  })).entries()].map(([key, value]) => ({ key, ...value }));
+  const { rows } = await client.query(`
+    SELECT ref.key, ${sharedEventPreviewSQL("ref.id", "ref.occurrence", "$2")} AS event
+    FROM jsonb_to_recordset($1::jsonb) AS ref(key text, id text, occurrence text)`,
+    [JSON.stringify(references), String(viewer)],
+  );
+  const events = new Map(rows.map(({key, event}) => [key, event]));
+  for (const message of shared) {
+    const { event_id, occurrence_id, text } = message.content;
+    const event = events.get(JSON.stringify({id: event_id, occurrence: occurrence_id ?? null}));
+    message.content = { event_id, occurrence_id, shared_event: true, event: event ?? null, text: event ? text : "" };
+  }
+}
+
+module.exports = {
+  canManageEventNotifications, eventManagementQuery, eventPostPreviewSQL,
+  eventForSharing, refreshSharedEventMessages, sharedEventReference,
+};

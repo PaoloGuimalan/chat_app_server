@@ -25,6 +25,7 @@ const {
 const { publishRelease } = require("../../reusables/media/release");
 const { notifyCommunityMediaUpdate } = require("../../reusables/models/communityMediaNotifications");
 const { notifyCommunityPostCreated } = require("../../reusables/models/communityPostNotifications");
+const { eventForSharing, sharedEventReference } = require("../../reusables/models/eventAccess");
 const { publishRequired, QUEUES } = require("../../reusables/rabbitmq/workqueue");
 
 // What a post (feed post, profile/cover photo, moment) may be made from.
@@ -442,6 +443,22 @@ const createPostFromPayload = async ({
     : null;
 
   try {
+    if (decodeToken.content?.sharedEvent != null) {
+      if (![POST_KINDS.FEED, POST_KINDS.MOMENT].includes(kind)) {
+        throw badRequest("Share the event to the feed or a Moment");
+      }
+      if (decodeToken.content.isShared || decodeToken.content.references?.length || trustedCommunityMedia) {
+        throw badRequest("An event share can only contain one event");
+      }
+      const event = await eventForSharing(pool, entityID, decodeToken.content.sharedEvent);
+      if (!event) throw badRequest("That event can't be shared");
+      const moment = kind === POST_KINDS.MOMENT;
+      decodeToken.content.references = [];
+      decodeToken.type = { fileType: "shared_event", contentType: moment ? kind : "event" };
+      details = { ...details, shared_event: sharedEventReference(event) };
+    } else if (decodeToken.type?.contentType === "event" || decodeToken.type?.fileType === "shared_event") {
+      throw badRequest("Choose an event to share");
+    }
     const isAnonymous = parseAnonymousFlag(decodeToken.is_anonymous);
     let community = trustedCommunityMedia
       ? await loadCommunityMediaRealm(pool, trustedCommunityMedia.realmID)
@@ -1210,13 +1227,14 @@ router.post(
       const payload = jwt.verify(req.body.token, JWT_SECRET);
       const content = payload?.content || {};
       const reference = content.reference;
+      const sharedEvent = content.sharedEvent ?? null;
       const sharedPostID = content.sharedPostID
         ? String(content.sharedPostID)
         : null;
       const caption = String(content.data || "").trim();
 
-      if (!!reference === !!sharedPostID) {
-        throw badRequest("A moment is one photo or video, or one shared post");
+      if ([reference, sharedPostID, sharedEvent].filter(Boolean).length !== 1) {
+        throw badRequest("A moment needs one photo, video, post, or event");
       }
       if ([...caption].length > MOMENT_CAPTION_MAX_LENGTH) {
         throw badRequest(
@@ -1227,7 +1245,9 @@ router.post(
       let references;
       // Set only for a moment encoded on the device - see below.
       let encoded = {};
-      if (sharedPostID) {
+      if (sharedEvent) {
+        references = [];
+      } else if (sharedPostID) {
         // Only a live feed post the author can see - a moment of a moment
         // would expire under whoever shared it, and a post you cannot see is
         // not yours to pass on.
@@ -1306,6 +1326,7 @@ router.post(
             references,
             data: caption,
             isShared: !!sharedPostID,
+            sharedEvent,
           },
           // content_type is also what createPostFromPayload keys the
           // profile/cover-photo side effects on, so it must never be

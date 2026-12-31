@@ -446,7 +446,9 @@ const messageTargetCard = (target, repliedMessage, handles) => {
   const attachedType =
     attached && attached.type !== REPLY_TARGET_TYPES.MESSAGE ? attached.type : null;
   const content =
-    messageType === POST_MESSAGE_TYPE
+    messageType === "event"
+      ? { message_type: messageType, text: "Shared an event" }
+      : messageType === POST_MESSAGE_TYPE
       ? { message_type: messageType, text: postMessagePreview(repliedMessage.postType) }
       : messageType === "text" || messageType === "notif"
         ? {

@@ -1426,7 +1426,7 @@ router.get("/archives", jwtchecker, async (req, res) => {
 
           return {
             ...final_mp,
-            content: final_mp.isDeleted ? "" : final_mp.content,
+            content: final_mp.isDeleted ? "" : final_mp.content?.shared_event === true ? "Shared an event" : final_mp.content,
             users: involvedUsers,
           };
         });
