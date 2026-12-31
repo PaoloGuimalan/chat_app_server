@@ -277,6 +277,7 @@ const normalizeCommunityNotifications = async (client, items) => {
   const { rows: destinations } = await client.query(
     `SELECT p.post_id, r.entity_id AS community_entity_id, r.name AS community_name,
             p.entity_id AS post_author_id, p.from_system, p.details, p.content_type,
+            series.title AS event_title,
             p.is_anonymous AS post_is_anonymous,
             (p.deleted_at IS NULL AND NOT p.is_archived) AS post_live,
             COALESCE(u.username, author.slug, b.handle) AS post_author_handle
@@ -285,6 +286,8 @@ const normalizeCommunityNotifications = async (client, items) => {
      LEFT JOIN user_account u ON u.entity_id = p.entity_id
      LEFT JOIN community_realm author ON author.entity_id = p.entity_id
      LEFT JOIN bot_bot b ON b.entity_id = p.entity_id
+     LEFT JOIN event_series series ON p.content_type = 'event'
+       AND series.realm_id = (p.details->>'event_id') AND series.announcement_reference = p.post_id
      WHERE p.post_id = ANY($1::text[])`,
     [postIDs],
   );
@@ -339,6 +342,10 @@ const normalizeCommunityNotifications = async (client, items) => {
         String(item.referenceID) === String(destination.post_id)) {
       item.fromUserID = communityID;
       item.is_anonymous = false;
+      const headline = item.content?.headline?.trim();
+      if ((!headline || headline === "New event") && destination.post_live && destination.event_title?.trim()) {
+        item.content = { ...item.content, headline: destination.event_title.trim() };
+      }
       continue;
     }
     if (item.type === "tag_notification" && String(item.referenceID) === String(destination.post_id)) {
