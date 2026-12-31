@@ -10,11 +10,12 @@ async function eventConferenceContext(pool, room, actorID) {
   if (parents[0]?.type !== "event") return null;
   const { rows } = await pool.query(`
     WITH series AS (
-      SELECT s.*, coalesce(host.name, concat_ws(' ', owner.first_name, owner.last_name)) AS host_name, event.created_by_id,
+      SELECT s.*, coalesce(identity.name, nullif(trim(concat_ws(' ', owner.first_name, owner.last_name)), ''), owner.username) AS host_name, event.created_by_id,
         (s.starts_at AT TIME ZONE s.time_zone)::date AS first_date,
         (now() AT TIME ZONE s.time_zone)::date AS today
       FROM event_series s JOIN community_realm event ON event.id=s.realm_id
       LEFT JOIN community_realm host ON host.id=event.parent_id
+      LEFT JOIN community_realm identity ON identity.entity_id=s.host_entity_id
       LEFT JOIN user_account owner ON owner.entity_id=s.host_entity_id
       JOIN community_member attendee ON attendee.realm_id=event.id AND attendee.entity_id=$2
       JOIN entity_role attendee_role ON attendee_role.id=attendee.role_id AND attendee_role.realm_id=event.id

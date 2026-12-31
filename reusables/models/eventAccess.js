@@ -59,12 +59,16 @@ const sharedEventPreviewSQL = (eventID, occurrence, viewer, guard = "TRUE") => `
       AND s.canceled_at IS NULL AND override.canceled_at IS NULL AND (times.ends_at>now() OR s.repeat_frequency<>'none'),
     'can_request', NOT attendee.present AND invite.kind IS NULL AND s.access='private'
       AND s.canceled_at IS NULL AND override.canceled_at IS NULL AND (times.ends_at>now() OR s.repeat_frequency<>'none'),
-    'host', jsonb_build_object('entity_id', s.host_entity_id, 'realm_id', host.id, 'type', coalesce(host.type,'user'),
-      'name', coalesce(host.name, concat_ws(' ', account.first_name, account.last_name)), 'profile', coalesce(host.profile, account.profile))
+    'host', jsonb_build_object('entity_id', s.host_entity_id, 'realm_id', identity.id, 'type', coalesce(identity.type,'user'),
+      'name', coalesce(identity.name, nullif(trim(concat_ws(' ', account.first_name, account.last_name)), ''), account.username, s.title),
+      'profile', coalesce(identity.profile, account.profile)),
+    'community', CASE WHEN host.type='community' THEN jsonb_build_object(
+      'entity_id', host.entity_id, 'realm_id', host.id, 'type', host.type, 'name', host.name, 'profile', host.profile) END
   )
   FROM event_series s JOIN community_realm event ON event.id=s.realm_id
   LEFT JOIN community_realm host ON host.id=event.parent_id
-  LEFT JOIN user_account account ON account.entity_id=event.created_by_id
+  LEFT JOIN community_realm identity ON identity.entity_id=s.host_entity_id
+  LEFT JOIN user_account account ON account.entity_id=s.host_entity_id
   CROSS JOIN LATERAL (SELECT (s.starts_at AT TIME ZONE s.time_zone)::date AS first,
     coalesce((${occurrence})::date, s.next_reminder_slot, (s.starts_at AT TIME ZONE s.time_zone)::date) AS value) slot
   LEFT JOIN event_occurrence_override override ON override.series_id=event.id AND override.original_local_date=slot.value
